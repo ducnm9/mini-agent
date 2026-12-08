@@ -138,6 +138,21 @@ luôn nhỏ, thay vì cần cửa sổ lớn:
 | K/V Cache Quantization | **Q8_0** | KV cache nhỏ ~một nửa, chất lượng gần như không đổi |
 | GPU Offload | **tối đa** | tăng context mà phải đẩy layer ra CPU mới là chỗ chậm thật |
 
+## Môi trường, số dòng, sửa file chịu lỗi, sampling, thống kê
+
+- **Khối môi trường** — system prompt có sẵn cwd, OS, công cụ có trên `PATH` (`python3`, `node`, `cargo`…) và
+  cái nào *không* có, nên model không mất bước dò `python`. Tính một lần/phiên (giữ prefix cache).
+- **`read_file` đánh số dòng** (`  42| code`) để model trích `file:dòng` chính xác. Nếu model chép cả
+  tiền tố vào `edit_file`, nó được tự bỏ đi.
+- **`edit_file` chịu lỗi**: không khớp tuyệt đối thì thử khớp bỏ qua thụt lề/khoảng trắng cuối dòng
+  (chỉ khi đúng một chỗ khớp, và căn lại thụt lề cho đoạn mới); vẫn không khớp thì trả về các dòng gần giống nhất
+  kèm số dòng để model chép lại đúng.
+- **Chống lặp** — cùng một tool call (cùng tham số) lần thứ 3 mà file chưa đổi thì kết quả kèm lời nhắc đổi cách.
+- **Retry** — lỗi tạm thời (429/502/503/504, đứt kết nối) thử lại tối đa 2 lần.
+- **Sampling** — `"sampling": {"temperature": 0.3, "top_p": 0.9}` trong config được gộp vào mọi request chat.
+- **Thống kê** — `"stats": true` (hoặc env `MINI_AGENT_STATS=1`) in sau mỗi lượt: số request, tổng prompt/completion
+  token, thời gian chờ token đầu (≈ prefill) và tốc độ decode. Số liệu cộng dồn trong cả tiến trình.
+
 ## Thinking (model suy luận)
 
 Model reasoning (vd qwen4) tự "nghĩ" trước khi trả lời. mini-agent điều khiển mức nghĩ qua
@@ -404,6 +419,8 @@ mini-agent --provider simple --model qwen/qwen4-35b-a3b "..."
 |--------------|----------------------------------------|:---:|
 | `read_file`  | đọc file text (file lớn: từng phần, `offset`/`limit`) | không |
 | `list_dir`   | liệt kê thư mục                        | không |
+| `grep`       | tìm theo regex (ripgrep, có fallback `grep`), trả `file:dòng:text`, tối đa 100 dòng | không |
+| `glob`       | tìm file theo mẫu tên (`**/*.py`), tối đa 100 kết quả | không |
 | `write_file` | tạo/ghi đè file, `append` để ghi nối từng phần; tự tạo thư mục cha (chỉ trong cwd) | **có** |
 | `edit_file`  | sửa đoạn `old`→`new` (chỉ trong cwd)    | **có** |
 | `run_bash`   | chạy lệnh shell (`bash -lc`), timeout mặc định 120s (`timeout` tối đa 600); `background=true` để chạy nền | **có** |

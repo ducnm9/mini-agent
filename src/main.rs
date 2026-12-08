@@ -43,8 +43,81 @@ macro_rules! errln { ($($t:tt)*) => { if !quiet() { eprintln!($($t)*) } } }
 const OPENAI_BASE: &str = "http://localhost:11434/v1"; // Ollama default
 const SIMPLE_BASE: &str = "http://localhost:1234"; // "responses"-style API default
 const DEFAULT_MODEL: &str = "qwen2.5-coder:7b";
-const TOOL_NAMES: [&str; 6] =
-    ["read_file", "write_file", "edit_file", "list_dir", "run_bash", "job"];
+const TOOL_NAMES: [&str; 8] =
+    ["read_file", "write_file", "edit_file", "list_dir", "grep", "glob", "run_bash", "job"];
+
+/// Request statistics for the whole process (all threads, sub-agents included).
+/// Printed after a turn when config `"stats": true` or env MINI_AGENT_STATS is set.
+static ST_REQ: AtomicUsize = AtomicUsize::new(0);
+static ST_PROMPT: AtomicUsize = AtomicUsize::new(0);
+static ST_COMPL: AtomicUsize = AtomicUsize::new(0);
+static ST_TTFT_MS: AtomicUsize = AtomicUsize::new(0); // waiting for the first token ≈ prefill
+static ST_GEN_MS: AtomicUsize = AtomicUsize::new(0); // first token → end ≈ decode
+static ST_ON: AtomicBool = AtomicBool::new(false);
+
+/// Sampling options from config `"sampling"` (temperature, top_p, min_p, …),
+/// merged into every chat request.
+static SAMPLING: Mutex<Option<Value>> = Mutex::new(None);
+
+fn apply_sampling(body: &mut Value) {
+    if let Some(Value::Object(m)) = SAMPLING.lock().unwrap().as_ref() {
+        for (k, v) in m {
+            body[k.as_str()] = v.clone();
+        }
+    }
+}
+
+fn print_stats() {
+    if !ST_ON.load(Ordering::Relaxed) {
+        return;
+    }
+    let n = ST_REQ.load(Ordering::Relaxed);
+    if n == 0 {
+        return;
+    }
+    let (p, c) = (ST_PROMPT.load(Ordering::Relaxed), ST_COMPL.load(Ordering::Relaxed));
+    let (ttft, gen) = (ST_TTFT_MS.load(Ordering::Relaxed), ST_GEN_MS.load(Ordering::Relaxed));
+    let tps = if gen > 0 { c as f64 * 1000.0 / gen as f64 } else { 0.0 };
+    eprintln!(
+        "\x1b[2m[stats] requests={n} prompt_tokens={p} completion_tokens={c} wait_first_token={:.1}s decode={:.1}s ({tps:.0} tok/s)\x1b[0m",
+        ttft as f64 / 1000.0,
+        gen as f64 / 1000.0
+    );
+}
+
+fn on_path(bin: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
+        .unwrap_or(false)
+}
+
+/// Facts about the machine, computed once and kept identical for the whole session
+/// (so the KV-cache prefix stays valid): saves the model from probing for `python`.
+fn env_block() -> String {
+    let cwd = std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default();
+    let mut git = false;
+    let mut d = std::env::current_dir().ok();
+    while let Some(p) = d {
+        if p.join(".git").exists() {
+            git = true;
+            break;
+        }
+        d = p.parent().map(|x| x.to_path_buf());
+    }
+    let probe = ["python3", "python", "node", "cargo", "go", "git", "rg"];
+    let have: Vec<&str> = probe.iter().copied().filter(|b| on_path(b)).collect();
+    let miss: Vec<&str> = probe.iter().copied().filter(|b| !on_path(b) && !matches!(*b, "go" | "rg")).collect();
+    let mut s = format!(
+        "\n\nEnv: cwd={cwd}; {}; {}git repo; PATH has: {}",
+        std::env::consts::OS,
+        if git { "" } else { "no " },
+        have.join(" ")
+    );
+    if !miss.is_empty() {
+        s.push_str(&format!("; missing: {}", miss.join(" ")));
+    }
+    s
+}
 
 /// Set by the SIGINT handler while the model is streaming or a command is
 /// running, so either can stop early. During line editing reedline keeps the
@@ -583,29 +656,21 @@ the full instructions, then follow them.\n{}",
 }
 
 fn system_prompt(rules: &str) -> Value {
-    let base = "You are a coding assistant running in a terminal in the user's \
-current working directory. You can read and write files and run shell commands via the \
-provided tools. Prefer small, targeted edits. Read a file before overwriting it. Keep \
-explanations short. Use only the tools provided, and stop once the task is done. \
-Your context window is small: read only the parts of files you need (read_file offset/limit, \
-or grep via run_bash first). Delegate with spawn_agent so only a short summary comes back to \
-you: when answering needs reading more than ~3 files or searching the codebase, and when a \
-command prints long output you only need the gist of (a build or test run: ask the \
-sub-agent for the errors with file:line). Independent questions: call spawn_agent several \
-times in ONE reply, and they run at the same time. Sub-agents only read and run commands; \
-you make the edits. Each task must be self-contained (they don't see this conversation). \
-One reply also has \
-limited room: create files longer than ~150 lines with write_file in several parts \
-(append=true after the first), never in one huge call or shell heredoc. \
-run_bash waits for the command to finish. Never run a server, watcher or anything that \
-doesn't exit on its own that way: start it with run_bash background=true, check it works \
-(curl it, or job action=output), and stop the jobs you started (job action=stop) once you \
-no longer need them, unless the user wants them left running. When the task is done, end \
-with a short report: what you did, what is still running (job id, URL or port) and what is \
-left to do.";
+    let base = "You are a coding assistant in a terminal, working in the user's current \
+directory through tools. Prefer small targeted edits; read a file before overwriting it; be \
+brief; stop when done. Your context is small: find code with grep/glob, then read_file only the \
+lines you need (offset/limit). read_file lines start with \"N| \" (not file content): never put \
+that in edit_file; cite code as file:line. Use spawn_agent (several in ONE reply run in \
+parallel) when a task needs reading more than ~3 files or a command prints long output (ask \
+for the errors with file:line); sub-agents only read, you make the edits, and each task must \
+be self-contained. Write files over ~150 lines in parts (write_file, then append=true), never \
+in one huge call or heredoc. run_bash waits for exit: run servers/watchers with \
+background=true, check them (curl, job output), and stop them (job stop) when done unless the \
+user wants them running. End with a short report: what you did, what is still running (job \
+id/port), what is left.";
     json!({
         "role": "system",
-        "content": format!("{base}{rules}"),
+        "content": format!("{base}{}{rules}", env_block()),
     })
 }
 
@@ -613,61 +678,65 @@ fn tools() -> Value {
     json!([
         {"type":"function","function":{
             "name":"read_file",
-            "description":"Read a UTF-8 text file. Large files come back in parts with a \
-footer saying how to continue; use offset/limit to read just the lines you need.",
+            "description":"Read a text file; lines are numbered \"N| \". Big files come in parts: use offset/limit.",
             "parameters":{"type":"object","properties":{
                 "path":{"type":"string"},
-                "offset":{"type":"integer","description":"1-based line to start at"},
-                "limit":{"type":"integer","description":"max number of lines"}},
+                "offset":{"type":"integer","description":"first line (1-based)"},
+                "limit":{"type":"integer","description":"max lines"}},
                 "required":["path"]}}},
         {"type":"function","function":{
             "name":"write_file",
-            "description":"Create or overwrite a UTF-8 text file (only inside the working \
-directory). For a big file, write it in parts: the first call without append, then \
-append=true for each next part.",
+            "description":"Create or overwrite a file (inside cwd only). Big file: first call plain, then append=true per part.",
             "parameters":{"type":"object","properties":{
                 "path":{"type":"string"},
                 "content":{"type":"string"},
-                "append":{"type":"boolean","description":"add to the end instead of \
-overwriting; content is added byte-for-byte, so end each part with a newline"}},
+                "append":{"type":"boolean","description":"add to the end; end each part with a newline"}},
                 "required":["path","content"]}}},
         {"type":"function","function":{
             "name":"edit_file",
-            "description":"Edit a file in place by replacing an exact snippet (a targeted patch; \
-prefer this over write_file for small changes). 'old' must match exactly and, unless \
-replace_all is true, appear exactly once.",
+            "description":"Replace an exact snippet in a file (prefer over write_file). 'old' must match once unless replace_all.",
             "parameters":{"type":"object","properties":{
                 "path":{"type":"string"},
-                "old":{"type":"string","description":"Exact text to find."},
-                "new":{"type":"string","description":"Replacement text."},
-                "replace_all":{"type":"boolean","description":"Replace every occurrence."}},
+                "old":{"type":"string"},
+                "new":{"type":"string"},
+                "replace_all":{"type":"boolean"}},
                 "required":["path","old","new"]}}},
         {"type":"function","function":{
             "name":"list_dir",
-            "description":"List entries of a directory (default: current directory).",
+            "description":"List a directory (default .).",
             "parameters":{"type":"object","properties":{
                 "path":{"type":"string"}}}}},
         {"type":"function","function":{
+            "name":"grep",
+            "description":"Regex search (ripgrep) returning file:line:text, capped. Use instead of shell grep.",
+            "parameters":{"type":"object","properties":{
+                "pattern":{"type":"string"},
+                "path":{"type":"string","description":"default ."},
+                "glob":{"type":"string","description":"e.g. *.rs"},
+                "ignore_case":{"type":"boolean"}},
+                "required":["pattern"]}}},
+        {"type":"function","function":{
+            "name":"glob",
+            "description":"Find files by name pattern, e.g. **/*.py.",
+            "parameters":{"type":"object","properties":{
+                "pattern":{"type":"string"},
+                "path":{"type":"string"}},
+                "required":["pattern"]}}},
+        {"type":"function","function":{
             "name":"run_bash",
-            "description":"Run a shell command in the working directory and wait for it; \
-returns its output (stdout and stderr together) and exit code. A command still running at \
-the timeout is stopped. Servers, watchers and anything else that doesn't exit on its own \
-must use background=true.",
+            "description":"Run a shell command in cwd and wait; returns output and exit code. A timeout stops it. Servers/watchers need background=true.",
             "parameters":{"type":"object","properties":{
                 "command":{"type":"string"},
-                "timeout":{"type":"integer","description":"seconds before the command is \
-stopped (default 120, max 600)"},
-                "background":{"type":"boolean","description":"start it and return after a \
-few seconds with its first output and a job id; then use the job tool"}},
+                "timeout":{"type":"integer","description":"seconds (default 120, max 600)"},
+                "background":{"type":"boolean","description":"return after ~3s with a job id; then use job"}},
                 "required":["command"]}}},
         {"type":"function","function":{
             "name":"job",
-            "description":"Background jobs started with run_bash background=true: list them, \
-read the end of a job's output, or stop one.",
+            "description":"Background jobs: list, output (tail of log), stop.",
             "parameters":{"type":"object","properties":{
                 "action":{"type":"string","enum":["list","output","stop"]},
-                "id":{"type":"integer","description":"job id (for output and stop)"},
-                "lines":{"type":"integer","description":"output: how many last lines (default 40)"}},
+                "id":{"type":"integer"},
+                "lines":{"type":"integer","description":"output: last N lines (default 40)"}},
                 "required":["action"]}}}
     ])
 }
@@ -1077,8 +1146,8 @@ fn exec_tool(name: &str, args: &Value, yolo: bool, cap: usize) -> String {
         }
         "edit_file" => {
             let path = args["path"].as_str().unwrap_or_default();
-            let old = args["old"].as_str().unwrap_or_default();
-            let new = args["new"].as_str().unwrap_or_default();
+            let mut old = args["old"].as_str().unwrap_or_default().to_string();
+            let mut new = args["new"].as_str().unwrap_or_default().to_string();
             let replace_all = args["replace_all"].as_bool().unwrap_or(false);
             if old.is_empty() {
                 return "ERROR: 'old' must not be empty".into();
@@ -1091,9 +1160,30 @@ fn exec_tool(name: &str, args: &Value, yolo: bool, cap: usize) -> String {
                 Ok(c) => c,
                 Err(e) => return format!("ERROR reading {path}: {e}"),
             };
-            let count = content.matches(old).count();
+            let mut count = content.matches(old.as_str()).count();
+            let mut note = "";
+            let mut fuzzy: Option<String> = None;
             if count == 0 {
-                return format!("ERROR: 'old' text not found in {path}");
+                // 1) the model copied read_file's "  42| " prefixes
+                if let Some(o) = strip_line_numbers(&old) {
+                    if content.matches(o.as_str()).count() > 0 {
+                        old = o;
+                        new = strip_line_numbers(&new).unwrap_or(new);
+                        count = content.matches(old.as_str()).count();
+                        note = ", line-number prefixes ignored";
+                    }
+                }
+            }
+            if count == 0 {
+                // 2) same lines, different indentation / trailing spaces
+                if let Some(u) = fuzzy_replace(&content, &old, &new) {
+                    fuzzy = Some(u);
+                    count = 1;
+                    note = ", matched ignoring whitespace differences";
+                }
+            }
+            if count == 0 {
+                return format!("ERROR: 'old' text not found in {path}.{}", nearest_hint(&content, &old));
             }
             if count > 1 && !replace_all {
                 return format!(
@@ -1103,16 +1193,17 @@ fn exec_tool(name: &str, args: &Value, yolo: bool, cap: usize) -> String {
             if !approve("edit_file", &format!("Edit {path} ({count} replacement)?"), yolo) {
                 return "User declined the edit.".into();
             }
-            let updated = if replace_all {
-                content.replace(old, new)
-            } else {
-                content.replacen(old, new, 1)
+            let updated = match fuzzy {
+                Some(u) => u,
+                None if replace_all => content.replace(old.as_str(), &new),
+                None => content.replacen(old.as_str(), &new, 1),
             };
             match std::fs::write(&safe, updated) {
-                Ok(()) => format!("Edited {path} ({count} replacement)"),
+                Ok(()) => format!("Edited {path} ({count} replacement{note})"),
                 Err(e) => format!("ERROR writing {path}: {e}"),
             }
         }
+        "grep" | "glob" => search_tool(name, args),
         "list_dir" => {
             let path = args["path"].as_str().unwrap_or(".");
             match std::fs::read_dir(path) {
@@ -1336,6 +1427,14 @@ server log — LM Studio: Developer → Logs)"
     }
 }
 
+/// Errors worth retrying: gateway/overload statuses and dropped connections.
+/// (Not a bare 500 HTML page: that is LM Studio choking on the history; retrying won't help.)
+fn is_transient(e: &anyhow::Error) -> bool {
+    let m = e.to_string();
+    ["API error 429", "API error 502", "API error 503", "API error 504", "error sending request",
+     "connection closed", "connection reset"].iter().any(|k| m.contains(k))
+}
+
 /// One tool call assembled from streamed deltas (fields arrive piecemeal).
 #[derive(Default)]
 struct ToolCallAcc {
@@ -1380,6 +1479,9 @@ fn stream_completion(
     body: &Value,
     show_thinking: bool,
 ) -> anyhow::Result<(Value, Option<u64>, bool)> {
+    let t0 = Instant::now();
+    let mut t_first: Option<Instant> = None;
+    let mut completion_tokens = 0usize;
     let resp = match post_cancellable(client, url, body) {
         Ok(r) => r,
         Err(_) if cancelled() => {
@@ -1433,6 +1535,14 @@ fn stream_completion(
         if let Some(pt) = chunk["usage"]["prompt_tokens"].as_u64() {
             prompt_tokens = Some(pt);
         }
+        if let Some(ct) = chunk["usage"]["completion_tokens"].as_u64() {
+            completion_tokens = ct as usize;
+        }
+        if t_first.is_none() && chunk["choices"][0]["delta"].as_object().is_some_and(|d| {
+            d.values().any(|v| v.as_str().is_some_and(|x| !x.is_empty()) || v.is_array())
+        }) {
+            t_first = Some(Instant::now());
+        }
         if chunk["choices"][0]["finish_reason"] == "length" {
             truncated = true;
         }
@@ -1480,6 +1590,12 @@ fn stream_completion(
             }
         }
     }
+    ST_REQ.fetch_add(1, Ordering::Relaxed);
+    ST_PROMPT.fetch_add(prompt_tokens.unwrap_or(0) as usize, Ordering::Relaxed);
+    ST_COMPL.fetch_add(completion_tokens, Ordering::Relaxed);
+    let tf = t_first.unwrap_or_else(Instant::now);
+    ST_TTFT_MS.fetch_add(tf.duration_since(t0).as_millis() as usize, Ordering::Relaxed);
+    ST_GEN_MS.fetch_add(tf.elapsed().as_millis() as usize, Ordering::Relaxed);
     end_thinking(&mut thinking); // stream ended (or was cancelled) mid-thought
     out!("\x1b[0m");
     if take_cancel() {
@@ -2037,18 +2153,20 @@ fn read_file_part(path: &str, offset: usize, limit: usize, cap: usize) -> String
     if start >= total && total > 0 {
         return format!("ERROR: offset {offset} is past the end of {path} ({total} lines)");
     }
+    // Every line carries its number ("  42| code") so the model can cite file:line
+    // exactly instead of guessing; edit_file strips the prefix if it is copied.
     let mut out = String::new();
     let mut end = start;
     while end < total && end - start < limit {
-        if end > start && out.len() + lines[end].len() + 1 > cap {
+        let line = format!("{:>4}| {}\n", end + 1, lines[end]);
+        if end > start && out.len() + line.len() > cap {
             break;
         }
-        out.push_str(lines[end]);
-        out.push('\n');
+        out.push_str(&line);
         end += 1;
     }
     if start == 0 && end == total {
-        return text; // whole file fits: return it untouched
+        return out; // whole file fits
     }
     out.push_str(&format!("[lines {}-{end} of {total}", start + 1));
     if end < total {
@@ -2056,6 +2174,149 @@ fn read_file_part(path: &str, offset: usize, limit: usize, cap: usize) -> String
     }
     out.push(']');
     out
+}
+
+/// "  42| code" lines copied from read_file → plain code. None if `s` isn't such text.
+fn strip_line_numbers(s: &str) -> Option<String> {
+    let mut out = Vec::new();
+    for l in s.lines() {
+        if l.trim().is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        let t = l.trim_start();
+        let digits = t.chars().take_while(|c| c.is_ascii_digit()).count();
+        if digits == 0 || !t[digits..].starts_with('|') {
+            return None;
+        }
+        let rest = &t[digits + 1..];
+        out.push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
+    }
+    let mut r = out.join("\n");
+    if s.ends_with('\n') {
+        r.push('\n');
+    }
+    Some(r)
+}
+
+/// Replace the one run of lines that equals `old` ignoring indentation/trailing
+/// spaces (models often get whitespace wrong). None unless exactly one run matches.
+fn fuzzy_replace(content: &str, old: &str, new: &str) -> Option<String> {
+    let lines: Vec<&str> = content.split('\n').collect();
+    let want: Vec<&str> = old.trim_matches('\n').split('\n').map(|l| l.trim()).collect();
+    if want.iter().all(|l| l.is_empty()) || want.len() > lines.len() {
+        return None;
+    }
+    let hits: Vec<usize> = (0..=lines.len() - want.len())
+        .filter(|&i| (0..want.len()).all(|j| lines[i + j].trim() == want[j]))
+        .collect();
+    if hits.len() != 1 {
+        return None;
+    }
+    let i = hits[0];
+    // Re-indent `new` from the indentation the model used to the file's real one.
+    let indent = |l: &str| l[..l.len() - l.trim_start().len()].to_string();
+    let model_base = old.trim_matches('\n').lines().next().map(indent).unwrap_or_default();
+    let real_base = indent(lines[i]);
+    let new_fixed: Vec<String> = new
+        .trim_end_matches('\n')
+        .split('\n')
+        .map(|l| match l.strip_prefix(model_base.as_str()) {
+            Some(rest) if !l.trim().is_empty() => format!("{real_base}{rest}"),
+            _ => l.to_string(),
+        })
+        .collect();
+    let mut out: Vec<String> = lines[..i].iter().map(|l| l.to_string()).collect();
+    out.push(new_fixed.join("\n"));
+    out.extend(lines[i + want.len()..].iter().map(|l| l.to_string()));
+    Some(out.join("\n"))
+}
+
+/// Why an edit didn't match: the lines of `content` closest to the start of `old`.
+fn nearest_hint(content: &str, old: &str) -> String {
+    let key = old.lines().map(|l| l.trim()).find(|l| l.len() > 3).unwrap_or("");
+    let lines: Vec<&str> = content.lines().collect();
+    let mut hits: Vec<usize> = lines.iter().enumerate()
+        .filter(|(_, l)| !key.is_empty() && l.contains(key)).map(|(i, _)| i).collect();
+    if hits.is_empty() {
+        let head: String = key.chars().take(12).collect();
+        hits = lines.iter().enumerate()
+            .filter(|(_, l)| head.len() > 3 && l.contains(&head)).map(|(i, _)| i).collect();
+    }
+    if hits.is_empty() {
+        return " No similar line found: read_file the region again.".into();
+    }
+    let mut s = String::from(" Closest lines (copy the text exactly):");
+    for &i in hits.iter().take(2) {
+        let to = (i + 4).min(lines.len());
+        s.push_str(&format!("\n--- from line {}", i + 1));
+        for (k, l) in lines[i..to].iter().enumerate() {
+            s.push_str(&format!("\n{:>4}| {l}", i + k + 1));
+        }
+    }
+    s
+}
+
+/// grep / glob: run ripgrep (fall back to grep / find), capped so a broad search
+/// can't flood the context.
+fn search_tool(name: &str, args: &Value) -> String {
+    const MAX_LINES: usize = 100;
+    let path = args["path"].as_str().filter(|p| !p.is_empty()).unwrap_or(".");
+    let pat = args["pattern"].as_str().unwrap_or_default();
+    if pat.is_empty() {
+        return "ERROR: 'pattern' is missing".into();
+    }
+    let have_rg = on_path("rg");
+    let mut cmd;
+    if name == "grep" {
+        if have_rg {
+            cmd = Command::new("rg");
+            cmd.args(["-n", "--no-heading", "--color=never", "-M", "300", "--max-count", "40"]);
+            if args["ignore_case"].as_bool().unwrap_or(false) {
+                cmd.arg("-i");
+            }
+            if let Some(g) = args["glob"].as_str().filter(|g| !g.is_empty()) {
+                cmd.args(["-g", g]);
+            }
+            cmd.args(["-e", pat, "--", path]);
+        } else {
+            cmd = Command::new("grep");
+            cmd.args(["-rnIE", "--exclude-dir=.git", "--exclude-dir=target", "--exclude-dir=node_modules"]);
+            if args["ignore_case"].as_bool().unwrap_or(false) {
+                cmd.arg("-i");
+            }
+            if let Some(g) = args["glob"].as_str().filter(|g| !g.is_empty()) {
+                cmd.arg(format!("--include={g}"));
+            }
+            cmd.args(["-e", pat, "--", path]);
+        }
+    } else if have_rg {
+        cmd = Command::new("rg");
+        cmd.args(["--files", "--color=never", "-g", pat, "--", path]);
+    } else {
+        cmd = Command::new("find");
+        let name_pat = pat.rsplit('/').next().unwrap_or(pat);
+        cmd.args([path, "-name", name_pat, "-not", "-path", "*/.git/*", "-not", "-path", "*/target/*"]);
+    }
+    let out = match cmd.stdin(Stdio::null()).output() {
+        Ok(o) => o,
+        Err(e) => return format!("ERROR running search: {e}"),
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines: Vec<&str> = text.lines().collect();
+    if name == "glob" {
+        lines.sort();
+    }
+    if lines.is_empty() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return if err.trim().is_empty() { "No matches.".into() } else { format!("ERROR: {}", err.trim()) };
+    }
+    let total = lines.len();
+    let mut res = lines.iter().take(MAX_LINES).copied().collect::<Vec<_>>().join("\n");
+    if total > MAX_LINES {
+        res.push_str(&format!("\n[{} more; narrow the pattern, path or glob]", total - MAX_LINES));
+    }
+    res
 }
 
 /// Replace one message's bulky content with a short stub. Returns true if changed.
@@ -2173,6 +2434,7 @@ fn summarize_history(
     if let Some(level) = &cfg.think {
         body["reasoning_effort"] = json!(level);
     }
+    apply_sampling(&mut body);
     let url = format!("{}/chat/completions", cfg.base.trim_end_matches('/'));
     let resp = post_cancellable(client, &url, &body)?;
     if !resp.status().is_success() {
@@ -2237,6 +2499,8 @@ fn run_turn(
     let mut step = 0;
     let mut reporting = false;
     let mut summaries = 0; // times the history was replaced by notes this turn
+    // Identical tool calls seen since the last file change: repeating one is a loop.
+    let mut seen: HashMap<String, u32> = HashMap::new();
     if !quiet() {
         CANCEL.store(false, Ordering::SeqCst); // a new turn: forget any earlier Ctrl-C
     }
@@ -2324,14 +2588,27 @@ context của model]\x1b[0m",
                 if let Some(level) = &cfg.think {
                     body["reasoning_effort"] = json!(level);
                 }
+                apply_sampling(&mut body);
                 if reporting {
                     body["tool_choice"] = json!("none"); // text only: the report
                 }
                 if !reporting {
                     set_status("💭 đang nghĩ".into());
                 }
-                let (m, prompt_tokens, cut) =
-                    stream_completion(client, &openai_url, &body, cfg.show_thinking)?;
+                // Transient server trouble (overloaded, model still loading, connection
+                // reset) is retried a couple of times instead of killing the turn.
+                let mut attempt = 0;
+                let (m, prompt_tokens, cut) = loop {
+                    match stream_completion(client, &openai_url, &body, cfg.show_thinking) {
+                        Ok(r) => break r,
+                        Err(e) if attempt < 2 && !cancelled() && is_transient(&e) => {
+                            attempt += 1;
+                            errln!("\x1b[33m[lỗi tạm thời: {e} — thử lại {attempt}/2]\x1b[0m");
+                            std::thread::sleep(Duration::from_secs(2 * attempt));
+                        }
+                        Err(e) => return Err(e),
+                    }
+                };
                 if let Some(pt) = prompt_tokens {
                     calibrate(messages, pt);
                 }
@@ -2463,6 +2740,20 @@ result exactly what should change and where.",
                     // Leave room for read_file's footer so the cap below never cuts it.
                     exec_tool(name, &args, cfg.yolo, tool_cap(cfg).saturating_sub(200))
                 };
+                let mut result = result;
+                if matches!(name, "write_file" | "edit_file") && !result.starts_with("ERROR") {
+                    seen.clear(); // the files changed: re-running a test or read is legitimate
+                } else {
+                    let n = seen.entry(format!("{name}{raw}")).or_insert(0);
+                    *n += 1;
+                    if *n >= 3 {
+                        result.push_str(&format!(
+                            "\n[NOTE: you have made this exact call {n} times with no file change in \
+between, so the result will not change. Do something different: another file or search, a \
+different fix, or tell the user what blocks you.]"
+                        ));
+                    }
+                }
                 let result = cap_text(&result, tool_cap(cfg));
                 messages.push(json!({
                     "role": "tool",
@@ -2489,19 +2780,16 @@ fn spawn_agent_tool() -> Value {
         "type": "function",
         "function": {
             "name": "spawn_agent",
-            "description": "Hand a self-contained job to a sub-agent with its own fresh \
-context: it can read files, list directories and run shell commands (grep, a build, tests), \
-but not edit files; it returns only a short result. Use it to keep your own context small: \
-exploring or searching code, or running a command with long output that you only need a \
-summary of. Several spawn_agent calls in one reply run at the same time. The sub-agent does \
-not see this conversation, so the task must say everything it needs.",
+            "description": "Give a self-contained job to a sub-agent with fresh context (reads \
+files, runs commands, cannot edit); returns a short result. Use for searching code or \
+long-output commands. Several calls in one reply run in parallel. It does not see this \
+conversation.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "task": {
                         "type": "string",
-                        "description": "Complete, self-contained instructions, including what \
-to report back."
+                        "description": "Complete instructions, incl. what to report back."
                     }
                 },
                 "required": ["task"]
@@ -2518,7 +2806,7 @@ to report back."
 // So: run as many as fit beside the main conversation, at most `parallel_agents`.
 
 /// Tools a sub-agent may use.
-const SUB_TOOLS: [&str; 3] = ["read_file", "list_dir", "run_bash"];
+const SUB_TOOLS: [&str; 5] = ["read_file", "list_dir", "grep", "glob", "run_bash"];
 /// Default for config "parallel_agents".
 const SUB_MAX_PARALLEL: usize = 3;
 /// Smallest context worth giving a sub-agent that runs beside others, and the most.
@@ -3177,6 +3465,12 @@ fn main() -> anyhow::Result<()> {
             }
         }
     }
+    if file["sampling"].is_object() {
+        *SAMPLING.lock().unwrap() = Some(file["sampling"].clone());
+    }
+    if file["stats"].as_bool().unwrap_or(false) || std::env::var_os("MINI_AGENT_STATS").is_some() {
+        ST_ON.store(true, Ordering::Relaxed);
+    }
     let mut mcp = Mcp::load(&file);
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(600))
@@ -3205,7 +3499,9 @@ fn main() -> anyhow::Result<()> {
     if let Some(prompt) = cli.prompt.clone() {
         let imgs = if images_supported { cli.image.clone() } else { vec![] };
         messages.push(user_message(&prompt, &imgs)?);
-        run_turn(&client, &cfg, Some(&mut mcp), &mut messages, true)?;
+        let r = run_turn(&client, &cfg, Some(&mut mcp), &mut messages, true);
+        print_stats();
+        r?;
         return Ok(());
     }
 
@@ -3445,6 +3741,7 @@ lần đó sẽ chậm]\x1b[0m"
         let watch = KeyWatch::start();
         let result = run_turn(&client, &cfg, Some(&mut mcp), &mut messages, true);
         drop(watch);
+        print_stats();
         if let Err(e) = result {
             eprintln!("\x1b[31merror: {e}\x1b[0m");
         }
@@ -3484,5 +3781,38 @@ mod tests {
         let got: Vec<_> = toks.iter().map(|(r, t)| (r.clone(), t.as_str())).collect();
         assert_eq!(got, vec![(0..1, "a"), (2..7, "b c"), (8..12, "d e")]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn numbered_prefixes_are_stripped() {
+        assert_eq!(strip_line_numbers("  12| a\n  13|     b\n").unwrap(), "a\n    b\n");
+        assert!(strip_line_numbers("plain text").is_none());
+    }
+
+    #[test]
+    fn fuzzy_edit_keeps_the_files_indentation() {
+        let file = "def f():\n    if x:\n        return 1\n    return 2\n";
+        // the whole block is shifted by 2 columns relative to the file
+        let got = fuzzy_replace(file, "  if x:\n      return 1", "  if y:\n      return 3").unwrap();
+        assert_eq!(got, "def f():\n    if y:\n        return 3\n    return 2\n");
+    }
+
+    #[test]
+    fn fuzzy_edit_refuses_ambiguous_matches() {
+        assert!(fuzzy_replace("a\n b\na\n b\n", "a\nb", "z").is_none());
+    }
+
+    #[test]
+    fn missing_text_gets_a_hint_with_line_numbers() {
+        let h = nearest_hint("x = 1\ndef tax(total, rate=0.1):\n    pass\n", "def tax(total, rate=0.5):");
+        assert!(h.contains("2| def tax"), "{h}");
+    }
+
+    #[test]
+    fn read_file_numbers_lines() {
+        let p = std::env::temp_dir().join("ma_read_test.txt");
+        std::fs::write(&p, "a\nb\nc\n").unwrap();
+        let out = read_file_part(p.to_str().unwrap(), 2, 1, 10_000);
+        assert!(out.starts_with("   2| b\n[lines 2-2 of 3; call read_file with offset=3"), "{out}");
     }
 }
