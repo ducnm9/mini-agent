@@ -520,3 +520,7 @@ Mỗi phiên mới lại hỏi lại từ đầu (trừ những gì trong `auto_
 - **An toàn**: whitelist/blacklist lệnh shell (hiện `run_bash` chưa giới hạn cwd).
 
 Toàn bộ logic nằm trong `src/main.rs` — đọc từ trên xuống là hiểu.
+
+## License
+
+[MIT](LICENSE)

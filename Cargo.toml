@@ -3,6 +3,8 @@ name = "mini-agent"
 version = "0.1.0"
 edition = "2021"
 description = "Tiny terminal coding agent that talks to a local LLM (OpenAI-compatible API)"
+license = "MIT"
+repository = "https://github.com/ducnm9/mini-agent"
 
 [[bin]]
 name = "mini-agent"
