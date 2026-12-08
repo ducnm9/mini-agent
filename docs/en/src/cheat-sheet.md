@@ -18,4 +18,4 @@ y / n / a  allow / refuse / always allow this tool
 
 Config file: `~/.config/mini-agent/config.json` ·
 Input history: `~/.config/mini-agent/history.txt` ·
-Technical details (Vietnamese): `README.md` at the project root
+Technical details: `README.md` at the project root (Vietnamese: `README.vi.md`)
