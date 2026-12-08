@@ -1,0 +1,11 @@
+[book]
+title = "mini-agent — User Guide"
+language = "en"
+src = "src"
+
+[build]
+build-dir = "../site/en"
+
+[output.html]
+site-url = "/mini-agent/en/"  # GitHub Pages path (used by the 404 page)
+additional-js = ["lang-switch.js"]

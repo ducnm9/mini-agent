@@ -1,0 +1,7 @@
+/target
+# docs: build output and the copies build.sh makes
+/docs/site
+/docs/*/lang-switch.js
+# local only
+.DS_Store
+/.claude

@@ -1,0 +1,21 @@
+# Summary
+
+[mini-agent — User Guide](README.md)
+
+- [Install](install.md)
+- [First-time setup](setup.md)
+- [Getting started](getting-started.md)
+- [Typing in the REPL](repl.md)
+- [Stopping the agent: Esc Esc](stopping.md)
+- [Slash commands](slash-commands.md)
+- [What the agent can do, and when it asks you](tools-approvals.md)
+- [Servers and long-running commands](jobs.md)
+- [Images](images.md)
+- [Thinking level](thinking.md)
+- [Context: keeping the agent fast](context.md)
+- [Parallel sub-agents](sub-agents.md)
+- [Step limit and reports](step-limit.md)
+- [Customizing: rules, skills, MCP](customizing.md)
+- [Everyday tips](tips.md)
+- [Troubleshooting](troubleshooting.md)
+- [Cheat sheet](cheat-sheet.md)

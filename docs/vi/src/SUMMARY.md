@@ -1,0 +1,21 @@
+# Summary
+
+[mini-agent — Hướng dẫn sử dụng](README.md)
+
+- [Cài đặt](install.md)
+- [Cấu hình lần đầu](setup.md)
+- [Bắt đầu dùng](getting-started.md)
+- [Gõ trong REPL](repl.md)
+- [Dừng agent: Esc Esc](stopping.md)
+- [Lệnh slash](slash-commands.md)
+- [Agent làm được gì và khi nào nó hỏi bạn](tools-approvals.md)
+- [Server và lệnh chạy lâu](jobs.md)
+- [Gửi ảnh](images.md)
+- [Mức suy nghĩ (think)](thinking.md)
+- [Context: giữ agent nhanh](context.md)
+- [Sub-agent chạy song song](sub-agents.md)
+- [Giới hạn bước và báo cáo](step-limit.md)
+- [Tuỳ biến: rules, skills, MCP](customizing.md)
+- [Mẹo dùng hằng ngày](tips.md)
+- [Xử lý sự cố](troubleshooting.md)
+- [Bảng tra nhanh](cheat-sheet.md)
