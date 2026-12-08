@@ -18,4 +18,4 @@ y / n / a  cho phép / từ chối / luôn cho phép tool này
 
 File cấu hình: `~/.config/mini-agent/config.json` ·
 Lịch sử câu gõ: `~/.config/mini-agent/history.txt` ·
-Chi tiết kỹ thuật: `README.md` ở thư mục gốc dự án
+Chi tiết kỹ thuật: `README.vi.md` ở thư mục gốc dự án (tiếng Anh: `README.md`)
