@@ -424,13 +424,25 @@ Same protocol as `openai`, with Unsloth's defaults (`http://127.0.0.1:8888/v1`, 
 `--api-key`, config `"api_key"`, or env `UNSLOTH_API_KEY` (also `LLM_API_KEY`). The key is never
 printed.
 
+Keep your usual provider (e.g. LM Studio) at the top level and put Unsloth in its own section; the
+section is only used by the unsloth provider (`--provider unsloth` or `/provider unsloth`), and its
+keys (`base_url`, `model`, `api_key`, `context_tokens`, `reasoning_effort`…) override the top level:
+
 ```json
 {
-  "provider": "unsloth",
-  "api_key": "sk-unsloth-YOUR_KEY",
-  "model": "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ3_S"
+  "provider": "openai",
+  "base_url": "http://localhost:1234/v1",
+  "model": "qwen/qwen4-35b-a3b",
+  "unsloth": {
+    "api_key": "sk-unsloth-YOUR_KEY",
+    "base_url": "http://127.0.0.1:8888/v1",
+    "model": "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ3_S"
+  }
 }
 ```
+
+If the top-level `"provider"` is itself `"unsloth"`, the top-level keys apply directly (no section
+needed). Top-level endpoint keys are never applied to a different provider.
 
 ```bash
 export UNSLOTH_API_KEY=sk-unsloth-YOUR_KEY

@@ -410,13 +410,25 @@ Cùng giao thức với `openai`, kèm mặc định của Unsloth (`http://127.
 request. Đặt key ở một trong ba nơi (ưu tiên từ trên xuống): `--api-key`, config `"api_key"`, hoặc
 env `UNSLOTH_API_KEY` (cũng nhận `LLM_API_KEY`). Key không bao giờ được in ra.
 
+Giữ provider quen dùng (vd LM Studio) ở cấp trên cùng và đặt Unsloth trong mục riêng; mục này chỉ
+dùng cho provider unsloth (`--provider unsloth` hoặc `/provider unsloth`), các khoá trong đó
+(`base_url`, `model`, `api_key`, `context_tokens`, `reasoning_effort`…) ghi đè cấp trên:
+
 ```json
 {
-  "provider": "unsloth",
-  "api_key": "sk-unsloth-KEY_CUA_BAN",
-  "model": "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ3_S"
+  "provider": "openai",
+  "base_url": "http://localhost:1234/v1",
+  "model": "qwen/qwen4-35b-a3b",
+  "unsloth": {
+    "api_key": "sk-unsloth-KEY_CUA_BAN",
+    "base_url": "http://127.0.0.1:8888/v1",
+    "model": "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ3_S"
+  }
 }
 ```
+
+Nếu `"provider"` cấp trên cùng chính là `"unsloth"` thì các khoá cấp trên dùng trực tiếp (không cần
+mục riêng). Các khoá endpoint ở cấp trên không bao giờ bị áp cho provider khác.
 
 ```bash
 export UNSLOTH_API_KEY=sk-unsloth-KEY_CUA_BAN

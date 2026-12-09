@@ -463,6 +463,31 @@ fn is_unsloth(s: &str) -> bool {
     s.eq_ignore_ascii_case("unsloth")
 }
 
+fn same_provider(a: &str, b: &str) -> bool {
+    parse_provider(a) == parse_provider(b) && is_unsloth(a) == is_unsloth(b)
+}
+
+/// The config as seen by provider `name`: the endpoint-specific keys (base_url, model, api_key,
+/// context_tokens) come from the top level only if the config's own "provider" is `name`
+/// (so an LM Studio setup isn't applied to Unsloth), then from the optional section named
+/// after the provider (`"unsloth": {"api_key": …}`), which wins.
+fn provider_file(file: &Value, name: &str) -> Value {
+    let mut f = file.clone();
+    let top = file["provider"].as_str().unwrap_or("openai");
+    if !same_provider(top, name) {
+        for k in ["base_url", "model", "api_key", "context_tokens"] {
+            f.as_object_mut().map(|o| o.remove(k));
+        }
+    }
+    let section = if is_unsloth(name) { "unsloth" } else if parse_provider(name) == Provider::Simple { "simple" } else { "openai" };
+    if let (Some(sec), Some(o)) = (file[section].as_object(), f.as_object_mut()) {
+        for (k, v) in sec {
+            o.insert(k.clone(), v.clone());
+        }
+    }
+    f
+}
+
 fn parse_provider(s: &str) -> Provider {
     match s.to_ascii_lowercase().as_str() {
         "simple" | "responses" => Provider::Simple,
@@ -481,6 +506,8 @@ struct Config {
     /// The key was given explicitly (--api-key / config), so it is sent to any provider;
     /// a key from env UNSLOTH_API_KEY is only ever sent to the unsloth provider.
     key_explicit: bool,
+    /// --api-key / LLM_API_KEY as given on the command line (kept for /provider switches).
+    cli_key: Option<String>,
     base: String,
     model: String,
     yolo: bool,
@@ -543,7 +570,10 @@ impl Config {
             .unwrap_or_else(|| "openai".into());
         let provider = parse_provider(&provider_str);
         let unsloth = is_unsloth(&provider_str);
-        let explicit = cli.api_key.clone().or_else(|| file["api_key"].as_str().map(String::from));
+        let cli_key = cli.api_key.clone();
+        let pfile = provider_file(file, &provider_str);
+        let file = &pfile; // endpoint keys below are scoped to the chosen provider
+        let explicit = cli_key.clone().or_else(|| file["api_key"].as_str().map(String::from));
         let key_explicit = explicit.as_ref().is_some_and(|k| !k.trim().is_empty());
         let api_key = explicit
             .or_else(|| std::env::var("UNSLOTH_API_KEY").ok())
@@ -588,7 +618,7 @@ impl Config {
         let max_steps = file["max_steps"].as_u64().map_or(DEFAULT_MAX_STEPS, |n| n.max(1) as u32);
         let parallel_agents = file["parallel_agents"].as_u64().map_or(SUB_MAX_PARALLEL, |n| n as usize);
 
-        Config { provider, unsloth, api_key, key_explicit, base, model, yolo, context, context_src, think, show_thinking, max_steps,
+        Config { provider, unsloth, api_key, key_explicit, cli_key, base, model, yolo, context, context_src, think, show_thinking, max_steps,
             parallel_agents }
     }
 
@@ -606,29 +636,34 @@ impl Config {
     /// If the config file itself configures that provider, its base_url/model are used;
     /// otherwise the provider's own defaults.
     fn switch_provider(&mut self, name: &str, file: &Value) {
-        let provider = parse_provider(name);
-        let unsloth = is_unsloth(name);
-        let file_name = file["provider"].as_str().unwrap_or("openai");
-        let same_as_file = parse_provider(file_name) == provider && is_unsloth(file_name) == unsloth;
-        self.provider = provider;
-        self.unsloth = unsloth;
-        self.base = file["base_url"]
-            .as_str()
-            .filter(|_| same_as_file)
-            .map(String::from)
-            .unwrap_or_else(|| match (provider, unsloth) {
+        let f = provider_file(file, name);
+        self.provider = parse_provider(name);
+        self.unsloth = is_unsloth(name);
+        self.base = f["base_url"].as_str().map(String::from).unwrap_or_else(|| {
+            match (self.provider, self.unsloth) {
                 (Provider::Simple, _) => SIMPLE_BASE.into(),
                 (Provider::OpenAi, true) => UNSLOTH_BASE.into(),
                 (Provider::OpenAi, false) => OPENAI_BASE.into(),
-            });
-        self.model = file["model"]
+            }
+        });
+        self.model = f["model"]
             .as_str()
-            .filter(|_| same_as_file)
             .map(String::from)
-            .unwrap_or_else(|| if unsloth { UNSLOTH_MODEL.into() } else { DEFAULT_MODEL.into() });
-        if self.context_src != "config" {
-            self.context = 8192; // the old server's number means nothing here; refresh_context re-detects
-            self.context_src = "default";
+            .unwrap_or_else(|| if self.unsloth { UNSLOTH_MODEL.into() } else { DEFAULT_MODEL.into() });
+        let explicit = self.cli_key.clone().or_else(|| f["api_key"].as_str().map(String::from));
+        self.key_explicit = explicit.as_ref().is_some_and(|k| !k.trim().is_empty());
+        self.api_key = explicit
+            .or_else(|| if self.unsloth { std::env::var("UNSLOTH_API_KEY").ok() } else { None })
+            .filter(|k| !k.trim().is_empty());
+        match f["context_tokens"].as_u64() {
+            Some(n) => {
+                self.context = n as usize;
+                self.context_src = "config";
+            }
+            None => {
+                self.context = 8192; // re-detected by refresh_context
+                self.context_src = "default";
+            }
         }
         self.sync_auth();
     }
