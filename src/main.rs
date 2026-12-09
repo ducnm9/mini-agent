@@ -3889,6 +3889,14 @@ lần đó sẽ chậm]\x1b[0m"
                         cfg.model,
                         fmt_k(cfg.context)
                     );
+                    if arg.is_empty() {
+                        let names = PROVIDERS.lock().map(|p| p.clone()).unwrap_or_default();
+                        let list: Vec<String> = names
+                            .iter()
+                            .map(|n| if canon_provider(n) == cfg.name { format!("\x1b[1m{n}*\x1b[0m\x1b[2m") } else { n.clone() })
+                            .collect();
+                        eprintln!("\x1b[2m[providers: {} — /provider <tên> để chuyển]\x1b[0m", list.join(" · "));
+                    }
                 }
                 "base" => {
                     if !arg.is_empty() {
