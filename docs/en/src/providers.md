@@ -35,6 +35,32 @@ Rules:
 - `reasoning_effort` in a section applies at startup (`--provider unsloth`), not
   when you switch with `/provider`.
 
+## Custom providers (any OpenAI-compatible server)
+
+Any other name is a custom provider (OpenAI protocol). Define it under
+`"providers"` in the default config, then use `--provider <name>` or
+`/provider <name>`:
+
+```json
+{
+  "provider": "openai",
+  "base_url": "http://localhost:1234/v1",
+  "model": "qwen/qwen4-35b-a3b",
+  "providers": {
+    "splash": {
+      "base_url": "http://127.0.0.1:8000/v1",
+      "model": "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M",
+      "context_tokens": 65536,
+      "api_key": "optional"
+    }
+  }
+}
+```
+
+Same rules as `unsloth`: each provider has its own base URL, model, key and
+context, and none leaks into another. Tip: when a server reports a huge
+context (e.g. 1M), set `context_tokens` yourself.
+
 ## Switching
 
 Start on Unsloth:

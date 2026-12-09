@@ -463,8 +463,23 @@ fn is_unsloth(s: &str) -> bool {
     s.eq_ignore_ascii_case("unsloth")
 }
 
+/// Canonical provider name: openai | simple | unsloth, or a custom name (lower-cased) that the
+/// config defines under `"providers": {"<name>": {...}}` (OpenAI protocol).
+fn canon_provider(s: &str) -> String {
+    let l = s.trim().to_ascii_lowercase();
+    if is_unsloth(&l) {
+        "unsloth".into()
+    } else if parse_provider(&l) == Provider::Simple {
+        "simple".into()
+    } else if l.is_empty() || l == "openai" {
+        "openai".into()
+    } else {
+        l
+    }
+}
+
 fn same_provider(a: &str, b: &str) -> bool {
-    parse_provider(a) == parse_provider(b) && is_unsloth(a) == is_unsloth(b)
+    canon_provider(a) == canon_provider(b)
 }
 
 /// The config as seen by provider `name`: the endpoint-specific keys (base_url, model, api_key,
@@ -479,8 +494,14 @@ fn provider_file(file: &Value, name: &str) -> Value {
             f.as_object_mut().map(|o| o.remove(k));
         }
     }
-    let section = if is_unsloth(name) { "unsloth" } else if parse_provider(name) == Provider::Simple { "simple" } else { "openai" };
-    if let (Some(sec), Some(o)) = (file[section].as_object(), f.as_object_mut()) {
+    let canon = canon_provider(name);
+    let custom = file["providers"].as_object().and_then(|m| m.iter().find(|(k, _)| k.to_ascii_lowercase() == canon)).map(|(_, v)| v);
+    let section = match (custom, canon.as_str()) {
+        (Some(v), _) if v.is_object() => v.clone(),
+        (_, "unsloth" | "simple" | "openai") => file[canon.as_str()].clone(),
+        _ => Value::Null,
+    };
+    if let (Some(sec), Some(o)) = (section.as_object(), f.as_object_mut()) {
         for (k, v) in sec {
             o.insert(k.clone(), v.clone());
         }
@@ -501,6 +522,8 @@ struct Config {
     provider: Provider,
     /// Preset name "unsloth": OpenAI protocol with other defaults and a key.
     unsloth: bool,
+    /// Canonical name of the active provider (shown in the REPL).
+    name: String,
     /// Bearer token for the backend (never printed).
     api_key: Option<String>,
     /// The key was given explicitly (--api-key / config), so it is sent to any provider;
@@ -618,7 +641,7 @@ impl Config {
         let max_steps = file["max_steps"].as_u64().map_or(DEFAULT_MAX_STEPS, |n| n.max(1) as u32);
         let parallel_agents = file["parallel_agents"].as_u64().map_or(SUB_MAX_PARALLEL, |n| n as usize);
 
-        Config { provider, unsloth, api_key, key_explicit, cli_key, base, model, yolo, context, context_src, think, show_thinking, max_steps,
+        Config { provider, unsloth, name: canon_provider(&provider_str), api_key, key_explicit, cli_key, base, model, yolo, context, context_src, think, show_thinking, max_steps,
             parallel_agents }
     }
 
@@ -639,6 +662,7 @@ impl Config {
         let f = provider_file(file, name);
         self.provider = parse_provider(name);
         self.unsloth = is_unsloth(name);
+        self.name = canon_provider(name);
         self.base = f["base_url"].as_str().map(String::from).unwrap_or_else(|| {
             match (self.provider, self.unsloth) {
                 (Provider::Simple, _) => SIMPLE_BASE.into(),
@@ -669,12 +693,8 @@ impl Config {
     }
 
     /// Name shown for the active provider.
-    fn label(&self) -> &'static str {
-        match (self.provider, self.unsloth) {
-            (Provider::Simple, _) => "simple",
-            (Provider::OpenAi, true) => "unsloth",
-            (Provider::OpenAi, false) => "openai",
-        }
+    fn label(&self) -> String {
+        self.name.clone()
     }
 
     /// Unless the budget was set explicitly, follow the context the model is
@@ -3926,6 +3946,26 @@ lần đó sẽ chậm]\x1b[0m"
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn custom_provider_from_providers_section() {
+        let file = json!({
+            "provider": "openai", "base_url": "http://localhost:1234/v1", "model": "lm",
+            "providers": {"Splash": {"base_url": "http://127.0.0.1:8000/v1", "model": "sp", "api_key": "k"}}
+        });
+        let cli = Cli::parse_from(["mini-agent", "--provider", "splash"]);
+        let c = Config::resolve(&cli, &file);
+        assert_eq!((c.name.as_str(), c.base.as_str(), c.model.as_str()), ("splash", "http://127.0.0.1:8000/v1", "sp"));
+        assert_eq!(c.effective_key().as_deref(), Some("k"));
+        let mut c2 = Config::resolve(&Cli::parse_from(["mini-agent"]), &file);
+        assert_eq!((c2.name.as_str(), c2.base.as_str()), ("openai", "http://localhost:1234/v1"));
+        assert!(c2.effective_key().is_none());
+        c2.switch_provider("splash", &file);
+        assert_eq!((c2.name.as_str(), c2.model.as_str()), ("splash", "sp"));
+        c2.switch_provider("openai", &file);
+        assert_eq!((c2.base.as_str(), c2.model.as_str()), ("http://localhost:1234/v1", "lm"));
+        assert!(c2.effective_key().is_none());
+    }
+
     use super::*;
 
     /// Paths as terminals paste them on drag-and-drop are found and unescaped.

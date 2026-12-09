@@ -34,6 +34,31 @@ Quy tắc:
 - `reasoning_effort` trong mục chỉ có tác dụng lúc khởi động (`--provider unsloth`),
   không có tác dụng khi đổi bằng `/provider`.
 
+## Provider tự đặt (mọi server tương thích OpenAI)
+
+Tên khác sẽ là provider tự đặt (giao thức OpenAI). Khai báo trong `"providers"`
+của config mặc định, rồi dùng `--provider <tên>` hoặc `/provider <tên>`:
+
+```json
+{
+  "provider": "openai",
+  "base_url": "http://localhost:1234/v1",
+  "model": "qwen/qwen4-35b-a3b",
+  "providers": {
+    "splash": {
+      "base_url": "http://127.0.0.1:8000/v1",
+      "model": "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M",
+      "context_tokens": 65536,
+      "api_key": "tuy-chon"
+    }
+  }
+}
+```
+
+Quy tắc giống `unsloth`: mỗi provider có base URL, model, key và context riêng,
+không lẫn sang provider khác. Mẹo: nếu server báo context rất lớn (ví dụ 1M),
+hãy tự đặt `context_tokens`.
+
 ## Chuyển provider
 
 Khởi động bằng Unsloth:
