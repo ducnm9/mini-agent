@@ -8,7 +8,7 @@
 > This README holds the technical notes (how it works inside). To build the docs locally:
 > `./docs/build.sh`, then open `docs/site/index.html` (needs `cargo install mdbook`); the site
 > updates automatically when you push to `main` (`.github/workflows/docs.yml`).
-> Performance review and benchmarks: [REVIEW.md](REVIEW.md).
+> Performance review and benchmarks: [REVIEW.md](REVIEW.md). Field review with Unsloth: [docs/REVIEW-unsloth.md](docs/REVIEW-unsloth.md).
 
 ```bash
 cargo install --git https://github.com/ducnm9/mini-agent
@@ -424,13 +424,25 @@ Same protocol as `openai`, with Unsloth's defaults (`http://127.0.0.1:8888/v1`, 
 `--api-key`, config `"api_key"`, or env `UNSLOTH_API_KEY` (also `LLM_API_KEY`). The key is never
 printed.
 
+Keep your usual provider (e.g. LM Studio) at the top level and put Unsloth in its own section; the
+section is only used by the unsloth provider (`--provider unsloth` or `/provider unsloth`), and its
+keys (`base_url`, `model`, `api_key`, `context_tokens`, `reasoning_effort`…) override the top level:
+
 ```json
 {
-  "provider": "unsloth",
-  "api_key": "sk-unsloth-YOUR_KEY",
-  "model": "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ3_S"
+  "provider": "openai",
+  "base_url": "http://localhost:1234/v1",
+  "model": "qwen/qwen4-35b-a3b",
+  "unsloth": {
+    "api_key": "sk-unsloth-YOUR_KEY",
+    "base_url": "http://127.0.0.1:8888/v1",
+    "model": "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ3_S"
+  }
 }
 ```
+
+If the top-level `"provider"` is itself `"unsloth"`, the top-level keys apply directly (no section
+needed). Top-level endpoint keys are never applied to a different provider.
 
 ```bash
 export UNSLOTH_API_KEY=sk-unsloth-YOUR_KEY
@@ -442,8 +454,11 @@ mini-agent --provider unsloth "What is Unsloth?"
   (Unsloth Studio), else `/props` (`n_ctx`). Note it is the server's maximum (e.g. 200k): history
   is only trimmed past 70% of that, so long sessions get slower. Set `"context_tokens": 32768` (or
   `--context`) to keep the agent lean; the config value always wins.
-- The key is attached to the HTTP client at startup: after `/base <other url>` in the REPL it would
-  still be sent to the new URL, so restart when switching to a different server.
+- In the REPL, `/provider unsloth` switches the base URL, model and key together (it uses your
+  config's `base_url`/`model` if the config's `provider` is `unsloth`, else Unsloth's defaults), and
+  `/provider openai` switches back. A key from env `UNSLOTH_API_KEY` is only sent to the unsloth
+  provider; a key from `--api-key`/config `"api_key"` is sent to whichever provider you use. `/base
+  <url>` only changes the URL, so the key follows the provider, not the URL.
 
 ### `simple` — LM Studio's "responses" endpoint
 

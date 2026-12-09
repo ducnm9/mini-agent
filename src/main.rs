@@ -59,6 +59,23 @@ static ST_ON: AtomicBool = AtomicBool::new(false);
 /// merged into every chat request.
 static SAMPLING: Mutex<Option<Value>> = Mutex::new(None);
 
+/// Bearer token for the active backend, applied per request (not baked into the client)
+/// so switching provider/server in the REPL switches the key too.
+static AUTH: Mutex<Option<String>> = Mutex::new(None);
+
+fn auth(rb: reqwest::blocking::RequestBuilder) -> reqwest::blocking::RequestBuilder {
+    match AUTH.lock().unwrap().as_ref() {
+        Some(k) => match reqwest::header::HeaderValue::from_str(&format!("Bearer {k}")) {
+            Ok(mut v) => {
+                v.set_sensitive(true);
+                rb.header(reqwest::header::AUTHORIZATION, v)
+            }
+            Err(_) => rb,
+        },
+        None => rb,
+    }
+}
+
 fn apply_sampling(body: &mut Value) {
     if let Some(Value::Object(m)) = SAMPLING.lock().unwrap().as_ref() {
         for (k, v) in m {
@@ -446,6 +463,31 @@ fn is_unsloth(s: &str) -> bool {
     s.eq_ignore_ascii_case("unsloth")
 }
 
+fn same_provider(a: &str, b: &str) -> bool {
+    parse_provider(a) == parse_provider(b) && is_unsloth(a) == is_unsloth(b)
+}
+
+/// The config as seen by provider `name`: the endpoint-specific keys (base_url, model, api_key,
+/// context_tokens) come from the top level only if the config's own "provider" is `name`
+/// (so an LM Studio setup isn't applied to Unsloth), then from the optional section named
+/// after the provider (`"unsloth": {"api_key": …}`), which wins.
+fn provider_file(file: &Value, name: &str) -> Value {
+    let mut f = file.clone();
+    let top = file["provider"].as_str().unwrap_or("openai");
+    if !same_provider(top, name) {
+        for k in ["base_url", "model", "api_key", "context_tokens"] {
+            f.as_object_mut().map(|o| o.remove(k));
+        }
+    }
+    let section = if is_unsloth(name) { "unsloth" } else if parse_provider(name) == Provider::Simple { "simple" } else { "openai" };
+    if let (Some(sec), Some(o)) = (file[section].as_object(), f.as_object_mut()) {
+        for (k, v) in sec {
+            o.insert(k.clone(), v.clone());
+        }
+    }
+    f
+}
+
 fn parse_provider(s: &str) -> Provider {
     match s.to_ascii_lowercase().as_str() {
         "simple" | "responses" => Provider::Simple,
@@ -461,6 +503,11 @@ struct Config {
     unsloth: bool,
     /// Bearer token for the backend (never printed).
     api_key: Option<String>,
+    /// The key was given explicitly (--api-key / config), so it is sent to any provider;
+    /// a key from env UNSLOTH_API_KEY is only ever sent to the unsloth provider.
+    key_explicit: bool,
+    /// --api-key / LLM_API_KEY as given on the command line (kept for /provider switches).
+    cli_key: Option<String>,
     base: String,
     model: String,
     yolo: bool,
@@ -523,10 +570,12 @@ impl Config {
             .unwrap_or_else(|| "openai".into());
         let provider = parse_provider(&provider_str);
         let unsloth = is_unsloth(&provider_str);
-        let api_key = cli
-            .api_key
-            .clone()
-            .or_else(|| file["api_key"].as_str().map(String::from))
+        let cli_key = cli.api_key.clone();
+        let pfile = provider_file(file, &provider_str);
+        let file = &pfile; // endpoint keys below are scoped to the chosen provider
+        let explicit = cli_key.clone().or_else(|| file["api_key"].as_str().map(String::from));
+        let key_explicit = explicit.as_ref().is_some_and(|k| !k.trim().is_empty());
+        let api_key = explicit
             .or_else(|| std::env::var("UNSLOTH_API_KEY").ok())
             .filter(|k| !k.trim().is_empty());
 
@@ -569,8 +618,54 @@ impl Config {
         let max_steps = file["max_steps"].as_u64().map_or(DEFAULT_MAX_STEPS, |n| n.max(1) as u32);
         let parallel_agents = file["parallel_agents"].as_u64().map_or(SUB_MAX_PARALLEL, |n| n as usize);
 
-        Config { provider, unsloth, api_key, base, model, yolo, context, context_src, think, show_thinking, max_steps,
+        Config { provider, unsloth, api_key, key_explicit, cli_key, base, model, yolo, context, context_src, think, show_thinking, max_steps,
             parallel_agents }
+    }
+
+    /// Key to send with requests for the current provider (None = send nothing).
+    fn effective_key(&self) -> Option<String> {
+        self.api_key.clone().filter(|_| self.unsloth || self.key_explicit)
+    }
+
+    /// Make `AUTH` match the current provider.
+    fn sync_auth(&self) {
+        *AUTH.lock().unwrap() = self.effective_key();
+    }
+
+    /// REPL `/provider <name>`: switch protocol AND the endpoint, model and key that go with it.
+    /// If the config file itself configures that provider, its base_url/model are used;
+    /// otherwise the provider's own defaults.
+    fn switch_provider(&mut self, name: &str, file: &Value) {
+        let f = provider_file(file, name);
+        self.provider = parse_provider(name);
+        self.unsloth = is_unsloth(name);
+        self.base = f["base_url"].as_str().map(String::from).unwrap_or_else(|| {
+            match (self.provider, self.unsloth) {
+                (Provider::Simple, _) => SIMPLE_BASE.into(),
+                (Provider::OpenAi, true) => UNSLOTH_BASE.into(),
+                (Provider::OpenAi, false) => OPENAI_BASE.into(),
+            }
+        });
+        self.model = f["model"]
+            .as_str()
+            .map(String::from)
+            .unwrap_or_else(|| if self.unsloth { UNSLOTH_MODEL.into() } else { DEFAULT_MODEL.into() });
+        let explicit = self.cli_key.clone().or_else(|| f["api_key"].as_str().map(String::from));
+        self.key_explicit = explicit.as_ref().is_some_and(|k| !k.trim().is_empty());
+        self.api_key = explicit
+            .or_else(|| if self.unsloth { std::env::var("UNSLOTH_API_KEY").ok() } else { None })
+            .filter(|k| !k.trim().is_empty());
+        match f["context_tokens"].as_u64() {
+            Some(n) => {
+                self.context = n as usize;
+                self.context_src = "config";
+            }
+            None => {
+                self.context = 8192; // re-detected by refresh_context
+                self.context_src = "default";
+            }
+        }
+        self.sync_auth();
     }
 
     /// Name shown for the active provider.
@@ -600,7 +695,7 @@ impl Config {
 fn detect_context(client: &reqwest::blocking::Client, cfg: &Config) -> Option<usize> {
     let root = cfg.base.trim_end_matches('/').trim_end_matches("/v1");
     let url = format!("{root}/api/v0/models/{}", cfg.model);
-    let resp = client.get(url).timeout(std::time::Duration::from_secs(2)).send().ok()?;
+    let resp = auth(client.get(url)).timeout(std::time::Duration::from_secs(2)).send().ok()?;
     let v: Value = resp.json().ok()?;
     if let Some(n) = v["loaded_context_length"].as_u64() {
         return Some(n as usize);
@@ -609,7 +704,7 @@ fn detect_context(client: &reqwest::blocking::Client, cfg: &Config) -> Option<us
     // The id may lack the ":quant" suffix the user typed, so match loosely.
     let want = cfg.model.as_str();
     let bare = want.rsplit_once(':').map_or(want, |(a, _)| a);
-    if let Ok(r) = client.get(format!("{}/models", cfg.base.trim_end_matches('/'))).timeout(std::time::Duration::from_secs(2)).send() {
+    if let Ok(r) = auth(client.get(format!("{}/models", cfg.base.trim_end_matches('/')))).timeout(std::time::Duration::from_secs(2)).send() {
         if let Ok(list) = r.json::<Value>() {
             let hit = list["data"].as_array().and_then(|a| {
                 a.iter().find(|m| {
@@ -625,7 +720,7 @@ fn detect_context(client: &reqwest::blocking::Client, cfg: &Config) -> Option<us
         }
     }
     // llama.cpp-based servers report the context they run with at /props.
-    let resp = client.get(format!("{root}/props")).timeout(std::time::Duration::from_secs(2)).send().ok()?;
+    let resp = auth(client.get(format!("{root}/props"))).timeout(std::time::Duration::from_secs(2)).send().ok()?;
     let v: Value = resp.json().ok()?;
     v["default_generation_settings"]["n_ctx"].as_u64().or(v["n_ctx"].as_u64()).map(|n| n as usize)
 }
@@ -1513,7 +1608,7 @@ fn post_cancellable(
 ) -> anyhow::Result<reqwest::blocking::Response> {
     use std::sync::mpsc::{channel, RecvTimeoutError};
     let (tx, rx) = channel();
-    let request = client.post(url).json(body);
+    let request = auth(client.post(url)).json(body);
     std::thread::spawn(move || {
         let _ = tx.send(request.send());
     });
@@ -1766,7 +1861,7 @@ fn simple_completion(
 ) -> anyhow::Result<Value> {
     let (system_prompt, input) = render_for_simple(messages);
     let body = json!({"model": model, "system_prompt": system_prompt, "input": input});
-    let resp = client.post(url).json(&body).send()?;
+    let resp = auth(client.post(url)).json(&body).send()?;
     if !resp.status().is_success() {
         return Err(api_error(resp));
     }
@@ -3318,7 +3413,7 @@ fn pick(title: &str, items: &[Choice], current: usize) -> Option<usize> {
 /// give ids (`/v1/models`). Embedding models can't chat, so they're left out.
 fn list_models(client: &reqwest::blocking::Client, cfg: &Config) -> Vec<Choice> {
     let get = |url: String| -> Option<Value> {
-        let resp = client.get(url).timeout(std::time::Duration::from_secs(2)).send().ok()?;
+        let resp = auth(client.get(url)).timeout(std::time::Duration::from_secs(2)).send().ok()?;
         resp.json().ok()
     };
     let root = cfg.base.trim_end_matches('/').trim_end_matches("/v1");
@@ -3341,9 +3436,17 @@ fn list_models(client: &reqwest::blocking::Client, cfg: &Config) -> Vec<Choice> 
         .and_then(|v| v["data"].as_array().cloned())
         .unwrap_or_default();
     list.iter()
-        .filter_map(|m| m["id"].as_str())
-        .filter(|id| !id.contains("embed"))
-        .map(|id| Choice::new(id, ""))
+        .filter(|m| !m["id"].as_str().unwrap_or("").contains("embed"))
+        .filter_map(|m| {
+            let id = m["id"].as_str()?;
+            let state = match (m["loaded"].as_bool(), m["context_length"].as_u64()) {
+                (Some(true), Some(n)) => format!("đang load · ctx {}", fmt_k(n as usize)),
+                (Some(true), None) => "đang load".to_string(),
+                (Some(false), _) => "chưa load".to_string(),
+                _ => String::new(),
+            };
+            Some(Choice::new(id, &state))
+        })
         .collect()
 }
 
@@ -3531,16 +3634,10 @@ fn main() -> anyhow::Result<()> {
         ST_ON.store(true, Ordering::Relaxed);
     }
     let mut mcp = Mcp::load(&file);
-    let mut builder = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(600));
-    if let Some(key) = &cfg.api_key {
-        let mut h = reqwest::header::HeaderMap::new();
-        let mut v = reqwest::header::HeaderValue::from_str(&format!("Bearer {key}"))
-            .map_err(|_| anyhow::anyhow!("api_key contains characters not allowed in a header"))?;
-        v.set_sensitive(true); // kept out of debug output
-        h.insert(reqwest::header::AUTHORIZATION, v);
-        builder = builder.default_headers(h);
-    }
-    let client = builder.build()?;
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(600))
+        .build()?;
+    cfg.sync_auth();
     if cfg.unsloth && cfg.api_key.is_none() {
         eprintln!("\x1b[33m[unsloth: no API key — set \"api_key\" in the config, --api-key, or env UNSLOTH_API_KEY]\x1b[0m");
     }
@@ -3732,11 +3829,19 @@ lần đó sẽ chậm]\x1b[0m"
                 }
                 "provider" => {
                     if !arg.is_empty() {
-                        cfg.provider = parse_provider(&arg);
-                        cfg.unsloth = is_unsloth(&arg);
+                        cfg.switch_provider(&arg, &file);
+                        cfg.refresh_context(&client);
+                        if cfg.unsloth && cfg.api_key.is_none() {
+                            eprintln!("\x1b[33m[unsloth: no API key — set \"api_key\" in the config or env UNSLOTH_API_KEY, then restart]\x1b[0m");
+                        }
                     }
-                    let p = cfg.label();
-                    eprintln!("\x1b[2m[provider = {p}]\x1b[0m");
+                    eprintln!(
+                        "\x1b[2m[provider = {} · base = {} · model = {} · ctx {}]\x1b[0m",
+                        cfg.label(),
+                        cfg.base,
+                        cfg.model,
+                        fmt_k(cfg.context)
+                    );
                 }
                 "base" => {
                     if !arg.is_empty() {

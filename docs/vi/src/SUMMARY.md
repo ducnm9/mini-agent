@@ -4,6 +4,7 @@
 
 - [Cài đặt](install.md)
 - [Cấu hình lần đầu](setup.md)
+- [Provider: LM Studio và Unsloth](providers.md)
 - [Bắt đầu dùng](getting-started.md)
 - [Gõ trong REPL](repl.md)
 - [Dừng agent: Esc Esc](stopping.md)

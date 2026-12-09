@@ -8,7 +8,7 @@
 > README này là ghi chú kỹ thuật (cách hoạt động bên trong). Build tài liệu trên máy:
 > `./docs/build.sh` rồi mở `docs/site/index.html` (cần `cargo install mdbook`); trang web
 > tự cập nhật khi push lên `main` (`.github/workflows/docs.yml`).
-> Đánh giá hiệu năng và benchmark: [REVIEW.md](REVIEW.md) (tiếng Anh).
+> Đánh giá hiệu năng và benchmark: [REVIEW.md](REVIEW.md) (tiếng Anh). Đánh giá thực tế với Unsloth: [docs/REVIEW-unsloth.md](docs/REVIEW-unsloth.md) (tiếng Anh).
 
 ```bash
 cargo install --git https://github.com/ducnm9/mini-agent
@@ -410,13 +410,25 @@ Cùng giao thức với `openai`, kèm mặc định của Unsloth (`http://127.
 request. Đặt key ở một trong ba nơi (ưu tiên từ trên xuống): `--api-key`, config `"api_key"`, hoặc
 env `UNSLOTH_API_KEY` (cũng nhận `LLM_API_KEY`). Key không bao giờ được in ra.
 
+Giữ provider quen dùng (vd LM Studio) ở cấp trên cùng và đặt Unsloth trong mục riêng; mục này chỉ
+dùng cho provider unsloth (`--provider unsloth` hoặc `/provider unsloth`), các khoá trong đó
+(`base_url`, `model`, `api_key`, `context_tokens`, `reasoning_effort`…) ghi đè cấp trên:
+
 ```json
 {
-  "provider": "unsloth",
-  "api_key": "sk-unsloth-KEY_CUA_BAN",
-  "model": "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ3_S"
+  "provider": "openai",
+  "base_url": "http://localhost:1234/v1",
+  "model": "qwen/qwen4-35b-a3b",
+  "unsloth": {
+    "api_key": "sk-unsloth-KEY_CUA_BAN",
+    "base_url": "http://127.0.0.1:8888/v1",
+    "model": "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ3_S"
+  }
 }
 ```
+
+Nếu `"provider"` cấp trên cùng chính là `"unsloth"` thì các khoá cấp trên dùng trực tiếp (không cần
+mục riêng). Các khoá endpoint ở cấp trên không bao giờ bị áp cho provider khác.
 
 ```bash
 export UNSLOTH_API_KEY=sk-unsloth-KEY_CUA_BAN
@@ -428,8 +440,11 @@ mini-agent --provider unsloth "What is Unsloth?"
   nếu không có thì `/props` (`n_ctx`). Lưu ý đó là mức tối đa của server (vd 200k): lịch sử chỉ bị lược
   khi vượt 70% mức này nên phiên dài sẽ chậm dần. Đặt `"context_tokens": 32768` (hoặc `--context`) để
   agent gọn hơn; giá trị trong config luôn được ưu tiên.
-- Key gắn vào HTTP client lúc khởi động: dùng `/base <url khác>` trong REPL thì key vẫn bị gửi tới
-  URL mới, nên hãy khởi động lại khi chuyển sang server khác.
+- Trong REPL, `/provider unsloth` đổi cùng lúc base URL, model và key (dùng `base_url`/`model` trong
+  config nếu `provider` trong config là `unsloth`, không thì mặc định của Unsloth); `/provider openai`
+  đổi ngược lại. Key từ env `UNSLOTH_API_KEY` chỉ được gửi cho provider unsloth; key từ
+  `--api-key`/config `"api_key"` được gửi cho provider nào bạn đang dùng. `/base <url>` chỉ đổi URL,
+  key đi theo provider chứ không theo URL.
 
 ### `simple` — endpoint "responses" của LM Studio
 
