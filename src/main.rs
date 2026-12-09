@@ -3544,6 +3544,12 @@ impl Completer for ReplCompleter {
             append_whitespace: true,
         };
         if start == 0 {
+            if token == "/provider" {
+                // Typed in full: list the providers right away (no extra Tab for the argument).
+                if let Ok(ps) = PROVIDERS.lock() {
+                    return ps.iter().map(|n| mk(format!("/provider {n}"), "")).collect();
+                }
+            }
             if let Some(prefix) = token.strip_prefix('/') {
                 return SLASH_CMDS
                     .iter()
