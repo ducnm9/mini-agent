@@ -8,7 +8,7 @@
 > This README holds the technical notes (how it works inside). To build the docs locally:
 > `./docs/build.sh`, then open `docs/site/index.html` (needs `cargo install mdbook`); the site
 > updates automatically when you push to `main` (`.github/workflows/docs.yml`).
-> Performance review and benchmarks: [REVIEW.md](REVIEW.md).
+> Performance review and benchmarks: [REVIEW.md](REVIEW.md). Field review with Unsloth: [docs/REVIEW-unsloth.md](docs/REVIEW-unsloth.md).
 
 ```bash
 cargo install --git https://github.com/ducnm9/mini-agent

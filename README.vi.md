@@ -8,7 +8,7 @@
 > README này là ghi chú kỹ thuật (cách hoạt động bên trong). Build tài liệu trên máy:
 > `./docs/build.sh` rồi mở `docs/site/index.html` (cần `cargo install mdbook`); trang web
 > tự cập nhật khi push lên `main` (`.github/workflows/docs.yml`).
-> Đánh giá hiệu năng và benchmark: [REVIEW.md](REVIEW.md) (tiếng Anh).
+> Đánh giá hiệu năng và benchmark: [REVIEW.md](REVIEW.md) (tiếng Anh). Đánh giá thực tế với Unsloth: [docs/REVIEW-unsloth.md](docs/REVIEW-unsloth.md) (tiếng Anh).
 
 ```bash
 cargo install --git https://github.com/ducnm9/mini-agent
