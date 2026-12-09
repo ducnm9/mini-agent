@@ -387,7 +387,7 @@ mini-agent --yolo "refactor file utils.rs"
 
 ## Provider
 
-Có 2 provider (`--provider`, mặc định `openai`):
+Có 3 provider (`--provider`, mặc định `openai`):
 
 ### `openai` — khuyến nghị
 
@@ -402,6 +402,31 @@ mini-agent "..."
 # LM Studio — chỉ cần trỏ base-url sang /v1
 mini-agent --base-url http://localhost:1234/v1 --model qwen/qwen4-35b-a3b "..."
 ```
+
+### `unsloth` — server Unsloth (giao thức OpenAI + API key)
+
+Cùng giao thức với `openai`, kèm mặc định của Unsloth (`http://127.0.0.1:8888/v1`, model
+`unsloth/Qwen4-35B-A3B-GGUF:UD-IQ3_S`) và API key gửi dạng `Authorization: Bearer <key>` ở mọi
+request. Đặt key ở một trong ba nơi (ưu tiên từ trên xuống): `--api-key`, config `"api_key"`, hoặc
+env `UNSLOTH_API_KEY` (cũng nhận `LLM_API_KEY`). Key không bao giờ được in ra.
+
+```json
+{
+  "provider": "unsloth",
+  "api_key": "sk-unsloth-KEY_CUA_BAN",
+  "model": "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ3_S"
+}
+```
+
+```bash
+export UNSLOTH_API_KEY=sk-unsloth-KEY_CUA_BAN
+mini-agent --provider unsloth "What is Unsloth?"
+```
+
+- `model` trong config hoặc `--model` sẽ ghi đè model mặc định của Unsloth.
+- Ngân sách context được đọc từ `/props` (`n_ctx`) của server nếu có; không thì đặt `"context_tokens"`.
+- Key gắn vào HTTP client lúc khởi động: dùng `/base <url khác>` trong REPL thì key vẫn bị gửi tới
+  URL mới, nên hãy khởi động lại khi chuyển sang server khác.
 
 ### `simple` — endpoint "responses" của LM Studio
 

@@ -401,7 +401,7 @@ mini-agent --yolo "refactor utils.rs"
 
 ## Provider
 
-There are 2 providers (`--provider`, default `openai`):
+There are 3 providers (`--provider`, default `openai`):
 
 ### `openai` — recommended
 
@@ -415,6 +415,33 @@ mini-agent "..."
 # LM Studio — just point base-url at /v1
 mini-agent --base-url http://localhost:1234/v1 --model qwen/qwen4-35b-a3b "..."
 ```
+
+### `unsloth` — Unsloth server (OpenAI protocol + API key)
+
+Same protocol as `openai`, with Unsloth's defaults (`http://127.0.0.1:8888/v1`, model
+`unsloth/Qwen4-35B-A3B-GGUF:UD-IQ3_S`) and a Bearer API key sent as
+`Authorization: Bearer <key>` on every request. Set the key in one of three places (first wins):
+`--api-key`, config `"api_key"`, or env `UNSLOTH_API_KEY` (also `LLM_API_KEY`). The key is never
+printed.
+
+```json
+{
+  "provider": "unsloth",
+  "api_key": "sk-unsloth-YOUR_KEY",
+  "model": "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ3_S"
+}
+```
+
+```bash
+export UNSLOTH_API_KEY=sk-unsloth-YOUR_KEY
+mini-agent --provider unsloth "What is Unsloth?"
+```
+
+- A `model` set in your config or `--model` overrides the Unsloth default.
+- The context budget is read from the server's `/props` (`n_ctx`) when it exposes it; otherwise set
+  `"context_tokens"`.
+- The key is attached to the HTTP client at startup: after `/base <other url>` in the REPL it would
+  still be sent to the new URL, so restart when switching to a different server.
 
 ### `simple` — LM Studio's "responses" endpoint
 
