@@ -391,7 +391,8 @@ struct Cli {
     /// One-shot prompt. Omit to enter the interactive REPL.
     prompt: Option<String>,
 
-    /// Backend protocol: "openai" or "simple" (responses-style /api/v1/chat).
+    /// Backend: "openai", "unsloth" (OpenAI protocol + API key, default http://127.0.0.1:8888/v1)
+    /// or "simple" (responses-style /api/v1/chat).
     #[arg(long, env = "LLM_PROVIDER")]
     provider: Option<String>,
 
@@ -402,6 +403,11 @@ struct Cli {
     /// Model name as the backend knows it.
     #[arg(long, env = "LLM_MODEL")]
     model: Option<String>,
+
+    /// API key sent as "Authorization: Bearer <key>" (Unsloth needs one). Also: config
+    /// "api_key", or env UNSLOTH_API_KEY.
+    #[arg(long, env = "LLM_API_KEY", hide_env_values = true)]
+    api_key: Option<String>,
 
     /// Attach an image to the prompt (repeatable). Needs a vision model + openai provider.
     #[arg(long = "image", value_name = "PATH")]
@@ -433,6 +439,13 @@ fn parse_think(s: &str) -> Result<Option<String>, String> {
     }
 }
 
+const UNSLOTH_BASE: &str = "http://127.0.0.1:8888/v1"; // Unsloth Studio / `unsloth` server
+const UNSLOTH_MODEL: &str = "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ3_S";
+
+fn is_unsloth(s: &str) -> bool {
+    s.eq_ignore_ascii_case("unsloth")
+}
+
 fn parse_provider(s: &str) -> Provider {
     match s.to_ascii_lowercase().as_str() {
         "simple" | "responses" => Provider::Simple,
@@ -444,6 +457,10 @@ fn parse_provider(s: &str) -> Provider {
 #[derive(Clone)]
 struct Config {
     provider: Provider,
+    /// Preset name "unsloth": OpenAI protocol with other defaults and a key.
+    unsloth: bool,
+    /// Bearer token for the backend (never printed).
+    api_key: Option<String>,
     base: String,
     model: String,
     yolo: bool,
@@ -505,12 +522,20 @@ impl Config {
             .or_else(|| file["provider"].as_str().map(String::from))
             .unwrap_or_else(|| "openai".into());
         let provider = parse_provider(&provider_str);
+        let unsloth = is_unsloth(&provider_str);
+        let api_key = cli
+            .api_key
+            .clone()
+            .or_else(|| file["api_key"].as_str().map(String::from))
+            .or_else(|| std::env::var("UNSLOTH_API_KEY").ok())
+            .filter(|k| !k.trim().is_empty());
 
         let base = cli
             .base_url
             .clone()
             .or_else(|| file["base_url"].as_str().map(String::from))
             .unwrap_or_else(|| match provider {
+                Provider::OpenAi if unsloth => UNSLOTH_BASE.into(),
                 Provider::OpenAi => OPENAI_BASE.into(),
                 Provider::Simple => SIMPLE_BASE.into(),
             });
@@ -519,7 +544,7 @@ impl Config {
             .model
             .clone()
             .or_else(|| file["model"].as_str().map(String::from))
-            .unwrap_or_else(|| DEFAULT_MODEL.into());
+            .unwrap_or_else(|| if unsloth { UNSLOTH_MODEL.into() } else { DEFAULT_MODEL.into() });
 
         let yolo = cli.yolo || file["yolo"].as_bool().unwrap_or(false);
 
@@ -544,8 +569,17 @@ impl Config {
         let max_steps = file["max_steps"].as_u64().map_or(DEFAULT_MAX_STEPS, |n| n.max(1) as u32);
         let parallel_agents = file["parallel_agents"].as_u64().map_or(SUB_MAX_PARALLEL, |n| n as usize);
 
-        Config { provider, base, model, yolo, context, context_src, think, show_thinking, max_steps,
+        Config { provider, unsloth, api_key, base, model, yolo, context, context_src, think, show_thinking, max_steps,
             parallel_agents }
+    }
+
+    /// Name shown for the active provider.
+    fn label(&self) -> &'static str {
+        match (self.provider, self.unsloth) {
+            (Provider::Simple, _) => "simple",
+            (Provider::OpenAi, true) => "unsloth",
+            (Provider::OpenAi, false) => "openai",
+        }
     }
 
     /// Unless the budget was set explicitly, follow the context the model is
@@ -568,7 +602,32 @@ fn detect_context(client: &reqwest::blocking::Client, cfg: &Config) -> Option<us
     let url = format!("{root}/api/v0/models/{}", cfg.model);
     let resp = client.get(url).timeout(std::time::Duration::from_secs(2)).send().ok()?;
     let v: Value = resp.json().ok()?;
-    v["loaded_context_length"].as_u64().map(|n| n as usize)
+    if let Some(n) = v["loaded_context_length"].as_u64() {
+        return Some(n as usize);
+    }
+    // OpenAI-style model list with a context field (Unsloth Studio: `context_length`).
+    // The id may lack the ":quant" suffix the user typed, so match loosely.
+    let want = cfg.model.as_str();
+    let bare = want.rsplit_once(':').map_or(want, |(a, _)| a);
+    if let Ok(r) = client.get(format!("{}/models", cfg.base.trim_end_matches('/'))).timeout(std::time::Duration::from_secs(2)).send() {
+        if let Ok(list) = r.json::<Value>() {
+            let hit = list["data"].as_array().and_then(|a| {
+                a.iter().find(|m| {
+                    let id = m["id"].as_str().unwrap_or("");
+                    id == want || id == bare
+                })
+            });
+            if let Some(n) = hit.and_then(|m| {
+                m["loaded_context_length"].as_u64().or(m["context_length"].as_u64())
+            }) {
+                return Some(n as usize);
+            }
+        }
+    }
+    // llama.cpp-based servers report the context they run with at /props.
+    let resp = client.get(format!("{root}/props")).timeout(std::time::Duration::from_secs(2)).send().ok()?;
+    let v: Value = resp.json().ok()?;
+    v["default_generation_settings"]["n_ctx"].as_u64().or(v["n_ctx"].as_u64()).map(|n| n as usize)
 }
 
 /// Project instruction files to fold into the system prompt, in order.
@@ -3311,7 +3370,7 @@ const SLASH_CMDS: &[(&str, &str)] = &[
     ("jobs", "tiến trình chạy nền: /jobs · /jobs log <id> · /jobs stop <id|all>"),
     ("tools", "liệt kê tool"),
     ("yolo", "bật/tắt tự duyệt mọi tool"),
-    ("provider", "openai | simple"),
+    ("provider", "openai | unsloth | simple"),
     ("base", "đổi URL server"),
     ("help", "trợ giúp"),
     ("quit", "thoát"),
@@ -3472,9 +3531,19 @@ fn main() -> anyhow::Result<()> {
         ST_ON.store(true, Ordering::Relaxed);
     }
     let mut mcp = Mcp::load(&file);
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(600))
-        .build()?;
+    let mut builder = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(600));
+    if let Some(key) = &cfg.api_key {
+        let mut h = reqwest::header::HeaderMap::new();
+        let mut v = reqwest::header::HeaderValue::from_str(&format!("Bearer {key}"))
+            .map_err(|_| anyhow::anyhow!("api_key contains characters not allowed in a header"))?;
+        v.set_sensitive(true); // kept out of debug output
+        h.insert(reqwest::header::AUTHORIZATION, v);
+        builder = builder.default_headers(h);
+    }
+    let client = builder.build()?;
+    if cfg.unsloth && cfg.api_key.is_none() {
+        eprintln!("\x1b[33m[unsloth: no API key — set \"api_key\" in the config, --api-key, or env UNSLOTH_API_KEY]\x1b[0m");
+    }
     cfg.refresh_context(&client);
     all_tools(Some(&mcp), true, cfg.parallel_agents > 0); // record the tool-definition size for the estimator
 
@@ -3506,7 +3575,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     // Interactive REPL (reedline: @/ completion menu via Tab, history, Ctrl-C/D).
-    let proto = if cfg.provider == Provider::Simple { "simple" } else { "openai" };
+    let proto = cfg.label();
     eprintln!(
         "mini-agent · {proto} · model={} · base={} · ctx={} ({}) · think={} · /help · @file · \
 kéo thả file · Tab · Esc Esc dừng · Ctrl-D to exit",
@@ -3664,8 +3733,9 @@ lần đó sẽ chậm]\x1b[0m"
                 "provider" => {
                     if !arg.is_empty() {
                         cfg.provider = parse_provider(&arg);
+                        cfg.unsloth = is_unsloth(&arg);
                     }
-                    let p = if cfg.provider == Provider::Simple { "simple" } else { "openai" };
+                    let p = cfg.label();
                     eprintln!("\x1b[2m[provider = {p}]\x1b[0m");
                 }
                 "base" => {
