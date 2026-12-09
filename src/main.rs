@@ -605,7 +605,26 @@ fn detect_context(client: &reqwest::blocking::Client, cfg: &Config) -> Option<us
     if let Some(n) = v["loaded_context_length"].as_u64() {
         return Some(n as usize);
     }
-    // llama.cpp-based servers (Unsloth…) report the context they run with at /props.
+    // OpenAI-style model list with a context field (Unsloth Studio: `context_length`).
+    // The id may lack the ":quant" suffix the user typed, so match loosely.
+    let want = cfg.model.as_str();
+    let bare = want.rsplit_once(':').map_or(want, |(a, _)| a);
+    if let Ok(r) = client.get(format!("{}/models", cfg.base.trim_end_matches('/'))).timeout(std::time::Duration::from_secs(2)).send() {
+        if let Ok(list) = r.json::<Value>() {
+            let hit = list["data"].as_array().and_then(|a| {
+                a.iter().find(|m| {
+                    let id = m["id"].as_str().unwrap_or("");
+                    id == want || id == bare
+                })
+            });
+            if let Some(n) = hit.and_then(|m| {
+                m["loaded_context_length"].as_u64().or(m["context_length"].as_u64())
+            }) {
+                return Some(n as usize);
+            }
+        }
+    }
+    // llama.cpp-based servers report the context they run with at /props.
     let resp = client.get(format!("{root}/props")).timeout(std::time::Duration::from_secs(2)).send().ok()?;
     let v: Value = resp.json().ok()?;
     v["default_generation_settings"]["n_ctx"].as_u64().or(v["n_ctx"].as_u64()).map(|n| n as usize)

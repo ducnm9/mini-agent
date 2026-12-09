@@ -438,8 +438,10 @@ mini-agent --provider unsloth "What is Unsloth?"
 ```
 
 - A `model` set in your config or `--model` overrides the Unsloth default.
-- The context budget is read from the server's `/props` (`n_ctx`) when it exposes it; otherwise set
-  `"context_tokens"`.
+- The context budget is read from the server: the model's `context_length` in `/v1/models`
+  (Unsloth Studio), else `/props` (`n_ctx`). Note it is the server's maximum (e.g. 200k): history
+  is only trimmed past 70% of that, so long sessions get slower. Set `"context_tokens": 32768` (or
+  `--context`) to keep the agent lean; the config value always wins.
 - The key is attached to the HTTP client at startup: after `/base <other url>` in the REPL it would
   still be sent to the new URL, so restart when switching to a different server.
 

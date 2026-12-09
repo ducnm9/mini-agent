@@ -424,7 +424,10 @@ mini-agent --provider unsloth "What is Unsloth?"
 ```
 
 - `model` trong config hoặc `--model` sẽ ghi đè model mặc định của Unsloth.
-- Ngân sách context được đọc từ `/props` (`n_ctx`) của server nếu có; không thì đặt `"context_tokens"`.
+- Ngân sách context được đọc từ server: `context_length` của model trong `/v1/models` (Unsloth Studio),
+  nếu không có thì `/props` (`n_ctx`). Lưu ý đó là mức tối đa của server (vd 200k): lịch sử chỉ bị lược
+  khi vượt 70% mức này nên phiên dài sẽ chậm dần. Đặt `"context_tokens": 32768` (hoặc `--context`) để
+  agent gọn hơn; giá trị trong config luôn được ưu tiên.
 - Key gắn vào HTTP client lúc khởi động: dùng `/base <url khác>` trong REPL thì key vẫn bị gửi tới
   URL mới, nên hãy khởi động lại khi chuyển sang server khác.
 
