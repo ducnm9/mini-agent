@@ -410,19 +410,20 @@ Cùng giao thức với `openai`, kèm mặc định của Unsloth (`http://127.
 request. Đặt key ở một trong ba nơi (ưu tiên từ trên xuống): `--api-key`, config `"api_key"`, hoặc
 env `UNSLOTH_API_KEY` (cũng nhận `LLM_API_KEY`). Key không bao giờ được in ra.
 
-Giữ provider quen dùng (vd LM Studio) ở cấp trên cùng và đặt Unsloth trong mục riêng; mục này chỉ
-dùng cho provider unsloth (`--provider unsloth` hoặc `/provider unsloth`), các khoá trong đó
-(`base_url`, `model`, `api_key`, `context_tokens`, `reasoning_effort`…) ghi đè cấp trên:
+Đặt mọi server trong `"providers"` (tên tuỳ ý; tất cả dùng giao thức OpenAI trừ `simple`) và chọn cái
+khởi động bằng `"provider"`. Mỗi mục có `base_url`, `model`, `api_key`, `context_tokens` riêng; chuyển bằng
+`--provider <tên>` hoặc `/provider <tên>` (Tab để liệt kê). Cách viết cũ (khoá ở cấp trên cùng cộng mục
+`"unsloth": {...}`) vẫn dùng được:
 
 ```json
 {
-  "provider": "openai",
-  "base_url": "http://localhost:1234/v1",
-  "model": "qwen/qwen4-35b-a3b",
-  "unsloth": {
-    "api_key": "sk-unsloth-KEY_CUA_BAN",
-    "base_url": "http://127.0.0.1:8888/v1",
-    "model": "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ3_S"
+  "provider": "lmstudio",
+  "reasoning_effort": "low",
+  "auto_approve": ["write_file", "edit_file"],
+  "providers": {
+    "lmstudio": { "base_url": "http://localhost:1234/v1", "model": "qwen/qwen4-35b-a3b" },
+    "unsloth":  { "api_key": "sk-unsloth-YOUR_KEY", "base_url": "http://127.0.0.1:8888/v1", "model": "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ3_S" },
+    "splash":   { "base_url": "http://127.0.0.1:8000/v1", "model": "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M", "context_tokens": 65536 }
   }
 }
 ```

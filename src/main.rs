@@ -463,8 +463,23 @@ fn is_unsloth(s: &str) -> bool {
     s.eq_ignore_ascii_case("unsloth")
 }
 
+/// Canonical provider name: openai | simple | unsloth, or a custom name (lower-cased) that the
+/// config defines under `"providers": {"<name>": {...}}` (OpenAI protocol).
+fn canon_provider(s: &str) -> String {
+    let l = s.trim().to_ascii_lowercase();
+    if is_unsloth(&l) {
+        "unsloth".into()
+    } else if parse_provider(&l) == Provider::Simple {
+        "simple".into()
+    } else if l.is_empty() || l == "openai" {
+        "openai".into()
+    } else {
+        l
+    }
+}
+
 fn same_provider(a: &str, b: &str) -> bool {
-    parse_provider(a) == parse_provider(b) && is_unsloth(a) == is_unsloth(b)
+    canon_provider(a) == canon_provider(b)
 }
 
 /// The config as seen by provider `name`: the endpoint-specific keys (base_url, model, api_key,
@@ -479,8 +494,14 @@ fn provider_file(file: &Value, name: &str) -> Value {
             f.as_object_mut().map(|o| o.remove(k));
         }
     }
-    let section = if is_unsloth(name) { "unsloth" } else if parse_provider(name) == Provider::Simple { "simple" } else { "openai" };
-    if let (Some(sec), Some(o)) = (file[section].as_object(), f.as_object_mut()) {
+    let canon = canon_provider(name);
+    let custom = file["providers"].as_object().and_then(|m| m.iter().find(|(k, _)| k.to_ascii_lowercase() == canon)).map(|(_, v)| v);
+    let section = match (custom, canon.as_str()) {
+        (Some(v), _) if v.is_object() => v.clone(),
+        (_, "unsloth" | "simple" | "openai") => file[canon.as_str()].clone(),
+        _ => Value::Null,
+    };
+    if let (Some(sec), Some(o)) = (section.as_object(), f.as_object_mut()) {
         for (k, v) in sec {
             o.insert(k.clone(), v.clone());
         }
@@ -501,6 +522,8 @@ struct Config {
     provider: Provider,
     /// Preset name "unsloth": OpenAI protocol with other defaults and a key.
     unsloth: bool,
+    /// Canonical name of the active provider (shown in the REPL).
+    name: String,
     /// Bearer token for the backend (never printed).
     api_key: Option<String>,
     /// The key was given explicitly (--api-key / config), so it is sent to any provider;
@@ -618,7 +641,7 @@ impl Config {
         let max_steps = file["max_steps"].as_u64().map_or(DEFAULT_MAX_STEPS, |n| n.max(1) as u32);
         let parallel_agents = file["parallel_agents"].as_u64().map_or(SUB_MAX_PARALLEL, |n| n as usize);
 
-        Config { provider, unsloth, api_key, key_explicit, cli_key, base, model, yolo, context, context_src, think, show_thinking, max_steps,
+        Config { provider, unsloth, name: canon_provider(&provider_str), api_key, key_explicit, cli_key, base, model, yolo, context, context_src, think, show_thinking, max_steps,
             parallel_agents }
     }
 
@@ -639,6 +662,7 @@ impl Config {
         let f = provider_file(file, name);
         self.provider = parse_provider(name);
         self.unsloth = is_unsloth(name);
+        self.name = canon_provider(name);
         self.base = f["base_url"].as_str().map(String::from).unwrap_or_else(|| {
             match (self.provider, self.unsloth) {
                 (Provider::Simple, _) => SIMPLE_BASE.into(),
@@ -669,12 +693,8 @@ impl Config {
     }
 
     /// Name shown for the active provider.
-    fn label(&self) -> &'static str {
-        match (self.provider, self.unsloth) {
-            (Provider::Simple, _) => "simple",
-            (Provider::OpenAi, true) => "unsloth",
-            (Provider::OpenAi, false) => "openai",
-        }
+    fn label(&self) -> String {
+        self.name.clone()
     }
 
     /// Unless the budget was set explicitly, follow the context the model is
@@ -3453,6 +3473,20 @@ fn list_models(client: &reqwest::blocking::Client, cfg: &Config) -> Vec<Choice> 
 /// Last model list fetched, shared with the Tab completer (which has no client).
 static MODELS: Mutex<Vec<Choice>> = Mutex::new(Vec::new());
 
+/// Provider names for `/provider` Tab completion (set at startup from the config).
+static PROVIDERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Providers defined under `"providers"` first, then the built-in presets.
+fn provider_names(file: &Value) -> Vec<String> {
+    let mut v: Vec<String> = file["providers"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
+    for b in ["openai", "unsloth", "simple"] {
+        if !v.iter().any(|n| n.eq_ignore_ascii_case(b)) {
+            v.push(b.into());
+        }
+    }
+    v
+}
+
 /// Choices for /think, for the picker and for Tab.
 const THINK_CHOICES: [(&str, &str); 7] = [
     ("none", "không suy nghĩ — nhanh nhất, dễ sai hơn"),
@@ -3473,7 +3507,7 @@ const SLASH_CMDS: &[(&str, &str)] = &[
     ("jobs", "tiến trình chạy nền: /jobs · /jobs log <id> · /jobs stop <id|all>"),
     ("tools", "liệt kê tool"),
     ("yolo", "bật/tắt tự duyệt mọi tool"),
-    ("provider", "openai | unsloth | simple"),
+    ("provider", "đổi provider (Tab để chọn)"),
     ("base", "đổi URL server"),
     ("help", "trợ giúp"),
     ("quit", "thoát"),
@@ -3510,6 +3544,16 @@ impl Completer for ReplCompleter {
             append_whitespace: true,
         };
         if start == 0 {
+            let only_provider = token.strip_prefix('/').is_some_and(|pre| {
+                let m: Vec<_> = SLASH_CMDS.iter().filter(|(c, _)| c.starts_with(pre)).collect();
+                m.len() == 1 && m[0].0 == "provider"
+            });
+            if only_provider {
+                // "/p", "/pro", "/provider": list the providers right away (no extra Tab).
+                if let Ok(ps) = PROVIDERS.lock() {
+                    return ps.iter().map(|n| mk(format!("/provider {n}"), "")).collect();
+                }
+            }
             if let Some(prefix) = token.strip_prefix('/') {
                 return SLASH_CMDS
                     .iter()
@@ -3526,6 +3570,12 @@ impl Completer for ReplCompleter {
                     .filter(|(v, _)| v.starts_with(token))
                     .map(|(v, note)| mk(v.to_string(), note))
                     .collect();
+            }
+            "/provider" => {
+                return PROVIDERS
+                    .lock()
+                    .map(|ps| ps.iter().filter(|n| n.starts_with(token)).map(|n| mk(n.clone(), "")).collect())
+                    .unwrap_or_default();
             }
             "/model" => {
                 let q = token.to_lowercase();
@@ -3638,6 +3688,7 @@ fn main() -> anyhow::Result<()> {
         .timeout(std::time::Duration::from_secs(600))
         .build()?;
     cfg.sync_auth();
+    *PROVIDERS.lock().unwrap() = provider_names(&file);
     if cfg.unsloth && cfg.api_key.is_none() {
         eprintln!("\x1b[33m[unsloth: no API key — set \"api_key\" in the config, --api-key, or env UNSLOTH_API_KEY]\x1b[0m");
     }
@@ -3842,6 +3893,14 @@ lần đó sẽ chậm]\x1b[0m"
                         cfg.model,
                         fmt_k(cfg.context)
                     );
+                    if arg.is_empty() {
+                        let names = PROVIDERS.lock().map(|p| p.clone()).unwrap_or_default();
+                        let list: Vec<String> = names
+                            .iter()
+                            .map(|n| if canon_provider(n) == cfg.name { format!("\x1b[1m{n}*\x1b[0m\x1b[2m") } else { n.clone() })
+                            .collect();
+                        eprintln!("\x1b[2m[providers: {} — /provider <tên> để chuyển]\x1b[0m", list.join(" · "));
+                    }
                 }
                 "base" => {
                     if !arg.is_empty() {
@@ -3926,6 +3985,46 @@ lần đó sẽ chậm]\x1b[0m"
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn all_providers_in_one_section() {
+        let file = json!({
+            "provider": "lmstudio", "reasoning_effort": "low",
+            "providers": {
+                "lmstudio": {"base_url": "http://localhost:1234/v1", "model": "lm"},
+                "unsloth": {"api_key": "k", "base_url": "http://127.0.0.1:8888/v1", "model": "un"}
+            }
+        });
+        let mut c = Config::resolve(&Cli::parse_from(["mini-agent"]), &file);
+        assert_eq!((c.name.as_str(), c.base.as_str(), c.model.as_str()), ("lmstudio", "http://localhost:1234/v1", "lm"));
+        assert_eq!(c.think.as_deref(), Some("low"));
+        assert!(c.effective_key().is_none());
+        c.switch_provider("unsloth", &file);
+        assert!(c.unsloth && c.model == "un" && c.effective_key().as_deref() == Some("k"));
+        c.switch_provider("lmstudio", &file);
+        assert!(!c.unsloth && c.model == "lm" && c.effective_key().is_none());
+    }
+
+    #[test]
+    fn custom_provider_from_providers_section() {
+        let file = json!({
+            "provider": "openai", "base_url": "http://localhost:1234/v1", "model": "lm",
+            "providers": {"Splash": {"base_url": "http://127.0.0.1:8000/v1", "model": "sp", "api_key": "k"}}
+        });
+        assert_eq!(provider_names(&file), ["Splash", "openai", "unsloth", "simple"]);
+        let cli = Cli::parse_from(["mini-agent", "--provider", "splash"]);
+        let c = Config::resolve(&cli, &file);
+        assert_eq!((c.name.as_str(), c.base.as_str(), c.model.as_str()), ("splash", "http://127.0.0.1:8000/v1", "sp"));
+        assert_eq!(c.effective_key().as_deref(), Some("k"));
+        let mut c2 = Config::resolve(&Cli::parse_from(["mini-agent"]), &file);
+        assert_eq!((c2.name.as_str(), c2.base.as_str()), ("openai", "http://localhost:1234/v1"));
+        assert!(c2.effective_key().is_none());
+        c2.switch_provider("splash", &file);
+        assert_eq!((c2.name.as_str(), c2.model.as_str()), ("splash", "sp"));
+        c2.switch_provider("openai", &file);
+        assert_eq!((c2.base.as_str(), c2.model.as_str()), ("http://localhost:1234/v1", "lm"));
+        assert!(c2.effective_key().is_none());
+    }
+
     use super::*;
 
     /// Paths as terminals paste them on drag-and-drop are found and unescaped.

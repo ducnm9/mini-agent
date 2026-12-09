@@ -424,19 +424,20 @@ Same protocol as `openai`, with Unsloth's defaults (`http://127.0.0.1:8888/v1`, 
 `--api-key`, config `"api_key"`, or env `UNSLOTH_API_KEY` (also `LLM_API_KEY`). The key is never
 printed.
 
-Keep your usual provider (e.g. LM Studio) at the top level and put Unsloth in its own section; the
-section is only used by the unsloth provider (`--provider unsloth` or `/provider unsloth`), and its
-keys (`base_url`, `model`, `api_key`, `context_tokens`, `reasoning_effort`…) override the top level:
+Put every server under `"providers"` (any name works; all use the OpenAI protocol except `simple`) and
+pick the startup one with `"provider"`. Each entry holds its own `base_url`, `model`, `api_key`,
+`context_tokens`; switch with `--provider <name>` or `/provider <name>` (Tab lists them). The older layout
+(top-level keys plus an `"unsloth": {...}` section) still works:
 
 ```json
 {
-  "provider": "openai",
-  "base_url": "http://localhost:1234/v1",
-  "model": "qwen/qwen4-35b-a3b",
-  "unsloth": {
-    "api_key": "sk-unsloth-YOUR_KEY",
-    "base_url": "http://127.0.0.1:8888/v1",
-    "model": "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ3_S"
+  "provider": "lmstudio",
+  "reasoning_effort": "low",
+  "auto_approve": ["write_file", "edit_file"],
+  "providers": {
+    "lmstudio": { "base_url": "http://localhost:1234/v1", "model": "qwen/qwen4-35b-a3b" },
+    "unsloth":  { "api_key": "sk-unsloth-YOUR_KEY", "base_url": "http://127.0.0.1:8888/v1", "model": "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ3_S" },
+    "splash":   { "base_url": "http://127.0.0.1:8000/v1", "model": "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M", "context_tokens": 65536 }
   }
 }
 ```
