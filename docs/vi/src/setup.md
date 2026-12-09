@@ -16,7 +16,8 @@ Vậy là đủ. Các khoá khác đều có mặc định hợp lý:
 
 | Khoá | Mặc định | Ý nghĩa |
 |---|---|---|
-| `provider` | `openai` | `openai` (khuyên dùng) hoặc `simple` (endpoint `/api/v1/chat` của LM Studio) |
+| `provider` | `openai` | provider dùng khi khởi động: `openai` (khuyên dùng), `simple` (`/api/v1/chat` của LM Studio), `unsloth`, hoặc tên trong `providers` |
+| `providers` | — | các server của bạn, mỗi cái có `base_url`, `model`, `api_key`, `context_tokens` riêng — xem [Provider](providers.md) |
 | `base_url` | Ollama `http://localhost:11434/v1` | địa chỉ server; LM Studio là `http://localhost:1234/v1` |
 | `model` | — | tên model đúng như server gọi |
 | `reasoning_effort` | (model tự chọn) | mức suy nghĩ: `none`, `low`, `medium`, `high` — xem [mục 10](thinking.md) |

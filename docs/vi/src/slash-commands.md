@@ -17,7 +17,7 @@ Gõ `/` rồi **Tab** để xem menu có mô tả.
 | `/img <ảnh> <câu hỏi>` | gửi kèm ảnh (hoặc chỉ cần kéo thả) |
 | `/tools` | liệt kê tool agent đang có |
 | `/yolo` | bật / tắt tự duyệt mọi tool |
-| `/provider openai\|simple\|unsloth` | đổi provider (base URL, model và key cùng lúc) |
+| `/provider [tên]` | đổi provider (base URL, model và key cùng lúc); không tham số: liệt kê |
 | `/base <url>` | đổi địa chỉ server |
 | `/help` · `/quit` | trợ giúp · thoát |
 

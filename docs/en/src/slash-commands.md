@@ -17,7 +17,7 @@ Type `/` then **Tab** for a menu with descriptions.
 | `/img <image> <question>` | attach an image (or just drag and drop it) |
 | `/tools` | list the agent's tools |
 | `/yolo` | turn approve-everything on / off |
-| `/provider openai\|simple\|unsloth` | switch provider (base URL, model and key together) |
+| `/provider [name]` | switch provider (base URL, model and key together); no argument lists them |
 | `/base <url>` | switch server address |
 | `/help` · `/quit` | help · exit |
 
