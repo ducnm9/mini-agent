@@ -3473,6 +3473,20 @@ fn list_models(client: &reqwest::blocking::Client, cfg: &Config) -> Vec<Choice> 
 /// Last model list fetched, shared with the Tab completer (which has no client).
 static MODELS: Mutex<Vec<Choice>> = Mutex::new(Vec::new());
 
+/// Provider names for `/provider` Tab completion (set at startup from the config).
+static PROVIDERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Providers defined under `"providers"` first, then the built-in presets.
+fn provider_names(file: &Value) -> Vec<String> {
+    let mut v: Vec<String> = file["providers"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
+    for b in ["openai", "unsloth", "simple"] {
+        if !v.iter().any(|n| n.eq_ignore_ascii_case(b)) {
+            v.push(b.into());
+        }
+    }
+    v
+}
+
 /// Choices for /think, for the picker and for Tab.
 const THINK_CHOICES: [(&str, &str); 7] = [
     ("none", "không suy nghĩ — nhanh nhất, dễ sai hơn"),
@@ -3493,7 +3507,7 @@ const SLASH_CMDS: &[(&str, &str)] = &[
     ("jobs", "tiến trình chạy nền: /jobs · /jobs log <id> · /jobs stop <id|all>"),
     ("tools", "liệt kê tool"),
     ("yolo", "bật/tắt tự duyệt mọi tool"),
-    ("provider", "openai | unsloth | simple"),
+    ("provider", "đổi provider (Tab để chọn)"),
     ("base", "đổi URL server"),
     ("help", "trợ giúp"),
     ("quit", "thoát"),
@@ -3546,6 +3560,12 @@ impl Completer for ReplCompleter {
                     .filter(|(v, _)| v.starts_with(token))
                     .map(|(v, note)| mk(v.to_string(), note))
                     .collect();
+            }
+            "/provider" => {
+                return PROVIDERS
+                    .lock()
+                    .map(|ps| ps.iter().filter(|n| n.starts_with(token)).map(|n| mk(n.clone(), "")).collect())
+                    .unwrap_or_default();
             }
             "/model" => {
                 let q = token.to_lowercase();
@@ -3658,6 +3678,7 @@ fn main() -> anyhow::Result<()> {
         .timeout(std::time::Duration::from_secs(600))
         .build()?;
     cfg.sync_auth();
+    *PROVIDERS.lock().unwrap() = provider_names(&file);
     if cfg.unsloth && cfg.api_key.is_none() {
         eprintln!("\x1b[33m[unsloth: no API key — set \"api_key\" in the config, --api-key, or env UNSLOTH_API_KEY]\x1b[0m");
     }
@@ -3947,11 +3968,31 @@ lần đó sẽ chậm]\x1b[0m"
 #[cfg(test)]
 mod tests {
     #[test]
+    fn all_providers_in_one_section() {
+        let file = json!({
+            "provider": "lmstudio", "reasoning_effort": "low",
+            "providers": {
+                "lmstudio": {"base_url": "http://localhost:1234/v1", "model": "lm"},
+                "unsloth": {"api_key": "k", "base_url": "http://127.0.0.1:8888/v1", "model": "un"}
+            }
+        });
+        let mut c = Config::resolve(&Cli::parse_from(["mini-agent"]), &file);
+        assert_eq!((c.name.as_str(), c.base.as_str(), c.model.as_str()), ("lmstudio", "http://localhost:1234/v1", "lm"));
+        assert_eq!(c.think.as_deref(), Some("low"));
+        assert!(c.effective_key().is_none());
+        c.switch_provider("unsloth", &file);
+        assert!(c.unsloth && c.model == "un" && c.effective_key().as_deref() == Some("k"));
+        c.switch_provider("lmstudio", &file);
+        assert!(!c.unsloth && c.model == "lm" && c.effective_key().is_none());
+    }
+
+    #[test]
     fn custom_provider_from_providers_section() {
         let file = json!({
             "provider": "openai", "base_url": "http://localhost:1234/v1", "model": "lm",
             "providers": {"Splash": {"base_url": "http://127.0.0.1:8000/v1", "model": "sp", "api_key": "k"}}
         });
+        assert_eq!(provider_names(&file), ["Splash", "openai", "unsloth", "simple"]);
         let cli = Cli::parse_from(["mini-agent", "--provider", "splash"]);
         let c = Config::resolve(&cli, &file);
         assert_eq!((c.name.as_str(), c.base.as_str(), c.model.as_str()), ("splash", "http://127.0.0.1:8000/v1", "sp"));
