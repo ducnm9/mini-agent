@@ -4,6 +4,7 @@
 
 - [Install](install.md)
 - [First-time setup](setup.md)
+- [Providers: LM Studio and Unsloth](providers.md)
 - [Getting started](getting-started.md)
 - [Typing in the REPL](repl.md)
 - [Stopping the agent: Esc Esc](stopping.md)
