@@ -18,8 +18,9 @@ Một coding agent CLI tối giản (~1 file Rust) gọi **model LLM chạy loca
 Đọc/sửa file và chạy lệnh shell trong thư mục hiện tại, có streaming realtime và
 tool-calling loop.
 
-Hỗ trợ 2 provider: giao thức **OpenAI** (Ollama, llama.cpp, **LM Studio**, vLLM) và
-endpoint **"responses"** `/api/v1/chat` của LM Studio. Xem [Provider](#provider).
+Provider: giao thức **OpenAI** (Ollama, llama.cpp, **LM Studio**, vLLM, Unsloth, hoặc mọi server tương thích
+OpenAI bạn đặt tên trong `"providers"`) và endpoint **"responses"** `/api/v1/chat` của LM Studio. Đổi lúc đang
+chạy bằng `/provider` (Tab để liệt kê). Xem [Provider](#provider).
 
 ## Yêu cầu
 
@@ -360,7 +361,7 @@ Trong REPL:
   | Lệnh | Việc |
   |---|---|
   | `/model [name]` | đổi model (không tên: mở danh sách chọn) |
-  | `/provider [openai\|simple]` | đổi provider |
+  | `/provider [tên]` | đổi provider (không tham số: liệt kê) |
   | `/base [url]` | đổi base URL |
   | `/yolo` | bật/tắt bỏ xác nhận |
   | `/clear` | xoá lịch sử hội thoại (giữ system prompt) |
@@ -562,7 +563,7 @@ Mỗi phiên mới lại hỏi lại từ đầu (trừ những gì trong `auto_
 | Skills (progressive disclosure) | ✅ | `.mini-agent/skills/*.md` + global |
 | File config | ✅ | `~/.config/mini-agent/config.json` |
 | Cài global | ✅ | `cargo install --path .` |
-| Nhiều provider | ✅ | `openai`, `simple` |
+| Nhiều provider | ✅ | `openai`, `simple`, `unsloth`, tự đặt qua `"providers"`; `/provider` để chuyển |
 | Gửi ảnh (vision) | ✅ | `--image` / `/img`, cần model vision |
 | MCP (stdio + HTTP) | ✅ | nạp tool từ server ngoài, `<server>__<tool>` |
 | Sub-agent | ✅ | `spawn_agent`, context riêng, chạy song song theo context, chỉ đọc |

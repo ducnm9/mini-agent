@@ -17,8 +17,9 @@ cargo install --git https://github.com/ducnm9/mini-agent
 A minimal coding-agent CLI (~1 Rust file) that talks to a **local LLM**. It reads/edits files
 and runs shell commands in the current directory, with realtime streaming and a tool-calling loop.
 
-Two providers are supported: the **OpenAI** protocol (Ollama, llama.cpp, **LM Studio**, vLLM) and
-LM Studio's **"responses"** endpoint `/api/v1/chat`. See [Provider](#provider).
+Providers: the **OpenAI** protocol (Ollama, llama.cpp, **LM Studio**, vLLM, Unsloth, or any
+OpenAI-compatible server you name under `"providers"`) and LM Studio's **"responses"** endpoint
+`/api/v1/chat`. Switch at runtime with `/provider` (Tab lists them). See [Provider](#provider).
 
 ## Requirements
 
@@ -374,7 +375,7 @@ In the REPL:
   | Command | Does |
   |---|---|
   | `/model [name]` | change model (no name: open the pick list) |
-  | `/provider [openai\|simple]` | change provider |
+  | `/provider [name]` | change provider (no argument: list them) |
   | `/base [url]` | change base URL |
   | `/yolo` | toggle skipping confirmations |
   | `/clear` | clear the conversation history (keeps the system prompt) |
@@ -579,7 +580,7 @@ Each new session asks again from scratch (except what is in `auto_approve`) — 
 | Skills (progressive disclosure) | ✅ | `.mini-agent/skills/*.md` + global |
 | Config file | ✅ | `~/.config/mini-agent/config.json` |
 | Global install | ✅ | `cargo install --path .` |
-| Multiple providers | ✅ | `openai`, `simple` |
+| Multiple providers | ✅ | `openai`, `simple`, `unsloth`, custom via `"providers"`; `/provider` switches |
 | Sending images (vision) | ✅ | `--image` / `/img`, needs a vision model |
 | MCP (stdio + HTTP) | ✅ | load tools from external servers, `<server>__<tool>` |
 | Sub-agents | ✅ | `spawn_agent`, own context, parallel by context, read-only |

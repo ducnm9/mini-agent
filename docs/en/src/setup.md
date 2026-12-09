@@ -16,7 +16,8 @@ That is all you need. Every other key has a sensible default:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `provider` | `openai` | `openai` (recommended) or `simple` (LM Studio's `/api/v1/chat` endpoint) |
+| `provider` | `openai` | which provider to start with: `openai` (recommended), `simple` (LM Studio's `/api/v1/chat`), `unsloth`, or a name from `providers` |
+| `providers` | — | your servers, each with its own `base_url`, `model`, `api_key`, `context_tokens` — see [Providers](providers.md) |
 | `base_url` | Ollama `http://localhost:11434/v1` | server address; LM Studio is `http://localhost:1234/v1` |
 | `model` | — | model name exactly as the server calls it |
 | `reasoning_effort` | (model decides) | thinking level: `none`, `low`, `medium`, `high` — see [section 10](thinking.md) |
