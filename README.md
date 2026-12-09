@@ -442,8 +442,11 @@ mini-agent --provider unsloth "What is Unsloth?"
   (Unsloth Studio), else `/props` (`n_ctx`). Note it is the server's maximum (e.g. 200k): history
   is only trimmed past 70% of that, so long sessions get slower. Set `"context_tokens": 32768` (or
   `--context`) to keep the agent lean; the config value always wins.
-- The key is attached to the HTTP client at startup: after `/base <other url>` in the REPL it would
-  still be sent to the new URL, so restart when switching to a different server.
+- In the REPL, `/provider unsloth` switches the base URL, model and key together (it uses your
+  config's `base_url`/`model` if the config's `provider` is `unsloth`, else Unsloth's defaults), and
+  `/provider openai` switches back. A key from env `UNSLOTH_API_KEY` is only sent to the unsloth
+  provider; a key from `--api-key`/config `"api_key"` is sent to whichever provider you use. `/base
+  <url>` only changes the URL, so the key follows the provider, not the URL.
 
 ### `simple` — LM Studio's "responses" endpoint
 

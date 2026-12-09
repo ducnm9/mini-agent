@@ -428,8 +428,11 @@ mini-agent --provider unsloth "What is Unsloth?"
   nếu không có thì `/props` (`n_ctx`). Lưu ý đó là mức tối đa của server (vd 200k): lịch sử chỉ bị lược
   khi vượt 70% mức này nên phiên dài sẽ chậm dần. Đặt `"context_tokens": 32768` (hoặc `--context`) để
   agent gọn hơn; giá trị trong config luôn được ưu tiên.
-- Key gắn vào HTTP client lúc khởi động: dùng `/base <url khác>` trong REPL thì key vẫn bị gửi tới
-  URL mới, nên hãy khởi động lại khi chuyển sang server khác.
+- Trong REPL, `/provider unsloth` đổi cùng lúc base URL, model và key (dùng `base_url`/`model` trong
+  config nếu `provider` trong config là `unsloth`, không thì mặc định của Unsloth); `/provider openai`
+  đổi ngược lại. Key từ env `UNSLOTH_API_KEY` chỉ được gửi cho provider unsloth; key từ
+  `--api-key`/config `"api_key"` được gửi cho provider nào bạn đang dùng. `/base <url>` chỉ đổi URL,
+  key đi theo provider chứ không theo URL.
 
 ### `simple` — endpoint "responses" của LM Studio
 
